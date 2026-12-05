@@ -49,3 +49,9 @@ Set these repository secrets:
 - `APPSTORE_CERTIFICATES_PASSWORD`
 
 The App Store provisioning profile is expected to be named `AppStore <bundle-id>`.
+
+### Mercan DAPO Step60 (CHAT32)
+
+The runtime recognizes the exact 32 Turkish CHAT32 control-token strings at IDs 32000–32031 in a NedoLM model's embedded GGUF vocabulary. This is independent of the LFM3 vocabulary and does not resize embeddings. Message frames and role IDs are inserted directly; message body text uses the NDSRF004 encoder without special-token parsing. The assistant prefix is [32000, 32018] (reasoning off) or [32000, 32018, 32002] (reasoning on). No BOS, literal role text, newlines, or empty think pair are added to the frame. Sampling stops on 2, 32000, 32001; role/tool/reserved controls are masked in text-only generation. The closing think ID 32003 is allowed only inside an open reasoning block and translated to the existing UI marker. CHAT32 tool-call generation is not enabled. Legacy NedoLM and LFM3 keep their own prompt contracts.
+
+Device validation: load the CHAT32 Q4 export, test single and multi-turn chat with reasoning on/off, verify token counting, and check that reasoning is not spoken. Test an LFM3 model separately for regressions.

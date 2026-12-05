@@ -65,6 +65,8 @@ MERCAN_API mercan_model * mercan_model_load(const char * path, mercan_model_para
 MERCAN_API void mercan_model_free(mercan_model * model);
 MERCAN_API const char * mercan_model_architecture(const mercan_model * model);
 MERCAN_API const char * mercan_model_tokenizer(const mercan_model * model);
+// True only for a NedoLM model with the exact CHAT32 control-token vocabulary.
+MERCAN_API bool mercan_model_uses_chat32(const mercan_model * model);
 
 MERCAN_API mercan_context * mercan_context_create(mercan_model * model, mercan_context_params params);
 MERCAN_API void mercan_context_free(mercan_context * ctx);
@@ -93,6 +95,9 @@ MERCAN_API int32_t mercan_decode(mercan_context * ctx, const mercan_token * toke
 // Samples one token from the latest logits using a backend-independent policy.
 // The RNG state lives on the context and survives calls until reset.
 MERCAN_API mercan_token mercan_sample_next(mercan_context * ctx, mercan_sampler_params params);
+// Like sample_next, but excludes the specified IDs before greedy/top-k/top-p sampling.
+MERCAN_API mercan_token mercan_sample_next_masked(mercan_context * ctx, mercan_sampler_params params,
+    const mercan_token * banned_tokens, int32_t banned_count);
 
 MERCAN_API const float * mercan_logits(mercan_context * ctx);
 MERCAN_API int32_t mercan_vocab_size(mercan_model * model);

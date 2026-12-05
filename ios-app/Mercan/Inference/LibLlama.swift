@@ -32,6 +32,8 @@ actor MercanRuntimeContext {
     private let context: OpaquePointer
     private let architectureName: String
     private let tokenizerName: String
+    private let isChat32: Bool
+    private var chat32InsideThink = false
 
     var is_done = false
     private var nCur: Int32 = 0
@@ -64,6 +66,7 @@ actor MercanRuntimeContext {
         self.context = context
         self.architectureName = architectureName
         self.tokenizerName = tokenizerName
+        self.isChat32 = mercan_model_uses_chat32(model)
         self.nLen = Int32(mercan_context_size(context))
     }
 
@@ -145,52 +148,98 @@ actor MercanRuntimeContext {
     }
 
     func supportsReasoningControl() -> Bool {
-        architectureName == "lfm3"
+        architectureName == "lfm3" || isChat32
     }
 
     func model_info() -> String {
         "Mercan \(architectureName) / \(tokenizerName)"
     }
 
-    func completion_init(text: String) throws {
-        let tokens = try tokenize(text: text, addSpecial: false, parseSpecial: true)
+    func completion_init(
+        messages: [(role: String, content: String)],
+        enableThinking: Bool,
+        useCache: Bool
+    ) throws {
+        let tokens = try promptTokens(messages: messages, enableThinking: enableThinking)
         try validatePrompt(tokens)
 
-        if mercan_context_reset(context, false) != 0 {
+        var commonPrefix = 0
+        if useCache {
+            let limit = min(cachedContextTokens.count, tokens.count)
+            while commonPrefix < limit && cachedContextTokens[commonPrefix] == tokens[commonPrefix] {
+                commonPrefix += 1
+            }
+            if mercan_context_rewind(context, UInt32(commonPrefix)) != 0 {
+                if mercan_context_reset(context, false) != 0 {
+                    throw LlamaError.decodeFailed(runtimeError())
+                }
+                commonPrefix = 0
+            }
+        } else if mercan_context_reset(context, false) != 0 {
             throw LlamaError.decodeFailed(runtimeError())
         }
 
         resetStreamingState()
-        pendingThinkOpen = text.hasSuffix("<think>")
-        try decode(tokens, startingAt: 0)
+        chat32InsideThink = isChat32 && enableThinking
+        pendingThinkOpen = enableThinking && (isChat32 || architectureName == "lfm3")
+        try decode(tokens, startingAt: commonPrefix)
         cachedContextTokens = tokens
         nCur = Int32(tokens.count)
     }
 
-    /// Reuses the longest common token prefix already resident in libmercan's KV
-    /// cache, discards only the divergent tail, then decodes the new suffix.
-    func completion_init_with_cache(text: String) throws {
-        let tokens = try tokenize(text: text, addSpecial: false, parseSpecial: true)
-        try validatePrompt(tokens)
-
-        var commonPrefix = 0
-        let limit = min(cachedContextTokens.count, tokens.count)
-        while commonPrefix < limit && cachedContextTokens[commonPrefix] == tokens[commonPrefix] {
-            commonPrefix += 1
+    // CHAT32 uses structural IDs directly, never parses controls from user text.
+    private func promptTokens(
+        messages: [(role: String, content: String)],
+        enableThinking: Bool
+    ) throws -> [Int32] {
+        guard isChat32 else {
+            let text = apply_chat_template(messages: messages, enableThinking: enableThinking)
+            return try tokenize(text: text, addSpecial: false, parseSpecial: true)
         }
 
-        if mercan_context_rewind(context, UInt32(commonPrefix)) != 0 {
-            if mercan_context_reset(context, false) != 0 {
-                throw LlamaError.decodeFailed(runtimeError())
+        func body(_ text: String) throws -> [Int32] {
+            let ids = try tokenize(text: text, addSpecial: false, parseSpecial: false)
+            guard ids.allSatisfy({ $0 > 2 && $0 < 32000 }) else {
+                throw LlamaError.tokenizationFailed("CHAT32 message text contains structural IDs.")
             }
-            commonPrefix = 0
+            return ids
         }
 
-        resetStreamingState()
-        pendingThinkOpen = text.hasSuffix("<think>")
-        try decode(tokens, startingAt: commonPrefix)
-        cachedContextTokens = tokens
-        nCur = Int32(tokens.count)
+        let roles: [String: Int32] = ["system": 32016, "user": 32017, "assistant": 32018, "tool": 32019]
+        var ids: [Int32] = []
+        for message in messages {
+            let role = upstreamChatRole(message.role)
+            guard let roleID = roles[role] else {
+                throw LlamaError.tokenizationFailed("Unsupported CHAT32 role: \(message.role)")
+            }
+            var text = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if role == "system" && text.isEmpty { continue }
+            ids += [32000, roleID]
+            if role == "assistant" {
+                // Only a leading, completed thinking block is structural.
+                for (open, close) in [("<think>", "</think>"), ("<düşünme>", "</düşünme>")] {
+                    if text.hasPrefix(open) {
+                        guard let end = text.range(of: close, range: text.index(text.startIndex, offsetBy: open.count)..<text.endIndex) else {
+                            throw LlamaError.tokenizationFailed("Unclosed CHAT32 reasoning history.")
+                        }
+                        let reasoning = String(text[text.index(text.startIndex, offsetBy: open.count)..<end.lowerBound])
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !reasoning.isEmpty {
+                            ids.append(32002)
+                            ids += try body(reasoning)
+                            ids.append(32003)
+                        }
+                        text = String(text[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        break
+                    }
+                }
+            }
+            ids += try body(text)
+            ids.append(32001)
+        }
+        ids += [32000, 32018]
+        if enableThinking { ids.append(32002) }
+        return ids
     }
 
     private func validatePrompt(_ tokens: [Int32]) throws {
@@ -282,7 +331,19 @@ actor MercanRuntimeContext {
         currentEntropy = entropy
         averageEntropy = entropyWindow.isEmpty ? 0 : entropyWindow.reduce(0, +) / Float(entropyWindow.count)
 
-        let nextToken = mercan_sample_next(context, samplingParams)
+        let nextToken: Int32
+        if isChat32 {
+            // Source CHAT32 text-generation contract: never emit role, reserved,
+            // tool or opening-think controls. Closing think is valid only once.
+            var banned: [Int32] = [0, 1, 32002]
+            banned += Array(Int32(32004)...Int32(32031))
+            if !chat32InsideThink { banned.append(32003) }
+            nextToken = banned.withUnsafeBufferPointer {
+                mercan_sample_next_masked(context, samplingParams, $0.baseAddress, Int32($0.count))
+            }
+        } else {
+            nextToken = mercan_sample_next(context, samplingParams)
+        }
         if nextToken < 0 {
             is_done = true
             throw LlamaError.samplingFailed(runtimeError())
@@ -305,7 +366,8 @@ actor MercanRuntimeContext {
             return tail
         }
 
-        let pieceBytes = tokenToPiece(nextToken)
+        let closesChat32Think = isChat32 && nextToken == 32003
+        let pieceBytes: [CChar] = closesChat32Think ? "</think>".utf8.map { CChar(bitPattern: $0) } : tokenToPiece(nextToken)
         temporaryInvalidBytes.append(contentsOf: pieceBytes)
 
         let piece: String
@@ -321,7 +383,7 @@ actor MercanRuntimeContext {
             generatedStopTail = String(generatedStopTail.suffix(64))
         }
 
-        if generatedStopTail.contains("<|im_end|>") || generatedStopTail.contains("<|endoftext|>") {
+        if !isChat32 && (generatedStopTail.contains("<|im_end|>") || generatedStopTail.contains("<|endoftext|>")) {
             is_done = true
             return piece
         }
@@ -335,6 +397,7 @@ actor MercanRuntimeContext {
             throw LlamaError.decodeFailed(runtimeError())
         }
 
+        if closesChat32Think { chat32InsideThink = false }
         cachedContextTokens.append(nextToken)
         nCur += 1
         return piece
@@ -404,8 +467,8 @@ actor MercanRuntimeContext {
         return result
     }
 
-    func countTokens(text: String) -> Int {
-        (try? tokenize(text: text, addSpecial: false, parseSpecial: true).count) ?? 0
+    func countTokens(messages: [(role: String, content: String)], enableThinking: Bool) -> Int {
+        (try? promptTokens(messages: messages, enableThinking: enableThinking).count) ?? 0
     }
 
     func clear() {

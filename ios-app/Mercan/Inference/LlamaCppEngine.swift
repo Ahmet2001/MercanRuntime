@@ -59,8 +59,7 @@ actor MercanRuntimeEngine: InferenceEngine {
             await LiveTokenCoalescer.shared.beginGeneration()
         }
         await context.setSampling(samplingConfiguration)
-        let finalPrompt = await context.apply_chat_template(messages: messages, enableThinking: reasoningEnabled)
-        try await context.completion_init_with_cache(text: finalPrompt)
+        try await context.completion_init(messages: messages, enableThinking: reasoningEnabled, useCache: true)
         isComplete = false
     }
 
@@ -72,8 +71,7 @@ actor MercanRuntimeEngine: InferenceEngine {
                 userInfo: [NSLocalizedDescriptionKey: "libmercan runtime is not initialized"]
             )
         }
-        let finalPrompt = await context.apply_chat_template(messages: messages, enableThinking: reasoningEnabled)
-        try await context.completion_init(text: finalPrompt)
+        try await context.completion_init(messages: messages, enableThinking: reasoningEnabled, useCache: false)
         isComplete = true
     }
 
@@ -143,8 +141,7 @@ actor MercanRuntimeEngine: InferenceEngine {
 
     func countTokens(for messages: [(role: String, content: String)]) async -> Int {
         guard let context = runtimeContext else { return 0 }
-        let prompt = await context.apply_chat_template(messages: messages, enableThinking: reasoningEnabled)
-        return await context.countTokens(text: prompt)
+        return await context.countTokens(messages: messages, enableThinking: reasoningEnabled)
     }
 
     func deinitialize() async {

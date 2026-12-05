@@ -4,6 +4,7 @@
 #include "mercan_internal.hpp"
 #include "generic_backend.hpp"
 #include "llama.h"
+#include "gguf.h"
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +28,7 @@ struct mercan_model {
     void * tokenizer_state = nullptr;
     std::string architecture_name;
     std::string tokenizer_name;
+    bool chat32 = false;
 };
 
 struct mercan_context {
@@ -51,6 +53,54 @@ static void mercan_llama_log(enum ggml_log_level level, const char * text, void 
     if (show_all || level == GGML_LOG_LEVEL_ERROR) {
         if (text) std::fputs(text, stderr);
     }
+}
+
+// Validate the complete model-owned token table, not just vocabulary size.
+static bool has_chat32_vocab(const gguf_context * metadata) {
+    if (!metadata) return false;
+    const int64_t key = gguf_find_key(metadata, "tokenizer.ggml.tokens");
+    if (key < 0 || gguf_get_kv_type(metadata, key) != GGUF_TYPE_ARRAY ||
+        gguf_get_arr_type(metadata, key) != GGUF_TYPE_STRING ||
+        gguf_get_arr_n(metadata, key) != 32032) return false;
+    static const char * const controls[] = {
+        "<|mesaj_basla|>",
+        "<|mesaj_bitir|>",
+        "<|düşünme_basla|>",
+        "<|düşünme_bitir|>",
+        "<|araçlar_basla|>",
+        "<|araçlar_bitir|>",
+        "<|araç_çağrısı_basla|>",
+        "<|araç_çağrısı_bitir|>",
+        "<|araç_yanıtı_basla|>",
+        "<|araç_yanıtı_bitir|>",
+        "<|ek_araçlar_basla|>",
+        "<|ek_araçlar_bitir|>",
+        "<|fonksiyon_basla|>",
+        "<|fonksiyon_bitir|>",
+        "<|parametre_basla|>",
+        "<|parametre_bitir|>",
+        "<|sistem|>",
+        "<|kullanici|>",
+        "<|asistan|>",
+        "<|araç|>",
+        "<|yedek_32020|>",
+        "<|yedek_32021|>",
+        "<|yedek_32022|>",
+        "<|yedek_32023|>",
+        "<|yedek_32024|>",
+        "<|yedek_32025|>",
+        "<|yedek_32026|>",
+        "<|yedek_32027|>",
+        "<|yedek_32028|>",
+        "<|yedek_32029|>",
+        "<|yedek_32030|>",
+        "<|yedek_32031|>",
+    };
+    for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
+        const char * actual = gguf_get_arr_str(metadata, key, 32000 + i);
+        if (!actual || std::strcmp(actual, controls[i]) != 0) return false;
+    }
+    return true;
 }
 
 extern "C" {
@@ -228,6 +278,7 @@ mercan_model * mercan_model_load(const char * path, mercan_model_params params) 
         out->tokenizer_state = tokenizer_state;
         out->architecture_name = arch_name;
         out->tokenizer_name = tokenizer_name;
+        out->chat32 = arch_name == "nedolm" && has_chat32_vocab(metadata.ctx);
         return out;
     } catch (const std::exception & e) {
         set_error(e.what());
@@ -254,6 +305,10 @@ const char * mercan_model_architecture(const mercan_model * model) {
 
 const char * mercan_model_tokenizer(const mercan_model * model) {
     return model ? model->tokenizer_name.c_str() : "";
+}
+
+bool mercan_model_uses_chat32(const mercan_model * model) {
+    return model && model->chat32;
 }
 
 mercan_context * mercan_context_create(mercan_model * model, mercan_context_params params) {
@@ -407,7 +462,16 @@ int32_t mercan_decode(mercan_context * ctx, const mercan_token * tokens, int32_t
 }
 
 mercan_token mercan_sample_next(mercan_context * ctx, mercan_sampler_params params) {
+    return mercan_sample_next_masked(ctx, params, nullptr, 0);
+}
+
+mercan_token mercan_sample_next_masked(mercan_context * ctx, mercan_sampler_params params,
+    const mercan_token * banned_tokens, int32_t banned_count) {
     g_last_error.clear();
+    if (banned_count < 0 || (banned_count > 0 && !banned_tokens)) {
+        set_error("invalid sampler token mask");
+        return -1;
+    }
     if (!ctx || !ctx->model) {
         set_error("invalid sampler context");
         return -1;
@@ -436,9 +500,12 @@ mercan_token mercan_sample_next(mercan_context * ctx, mercan_sampler_params para
         for (size_t i = begin; i < history_size; ++i) repeated.insert(ctx->token_history[i]);
     }
 
+    std::unordered_set<mercan_token> banned;
+    for (int32_t i = 0; i < banned_count; ++i) banned.insert(banned_tokens[i]);
     std::vector<candidate> candidates;
     candidates.reserve(static_cast<size_t>(n_vocab));
     for (int32_t i = 0; i < n_vocab; ++i) {
+        if (banned.find(i) != banned.end()) continue;
         float score = logits[i];
         if (repeated.find(i) != repeated.end() && params.repeat_penalty > 0.0f && params.repeat_penalty != 1.0f) {
             score = score <= 0.0f ? score * params.repeat_penalty : score / params.repeat_penalty;
@@ -446,6 +513,10 @@ mercan_token mercan_sample_next(mercan_context * ctx, mercan_sampler_params para
         candidates.push_back({i, score, 0.0});
     }
 
+    if (candidates.empty()) {
+        set_error("sampler mask excludes all vocabulary tokens");
+        return -1;
+    }
     auto by_logit = [](const candidate & a, const candidate & b) { return a.logit > b.logit; };
 
     if (params.temperature <= 0.0f) {
@@ -456,8 +527,9 @@ mercan_token mercan_sample_next(mercan_context * ctx, mercan_sampler_params para
         )->id;
     }
 
-    const int32_t requested_top_k = params.top_k <= 0 ? n_vocab : params.top_k;
-    const size_t top_k = static_cast<size_t>(std::max<int32_t>(1, std::min<int32_t>(requested_top_k, n_vocab)));
+    const int32_t available = static_cast<int32_t>(candidates.size());
+    const int32_t requested_top_k = params.top_k <= 0 ? available : params.top_k;
+    const size_t top_k = static_cast<size_t>(std::max<int32_t>(1, std::min<int32_t>(requested_top_k, available)));
     std::partial_sort(candidates.begin(), candidates.begin() + top_k, candidates.end(), by_logit);
     candidates.resize(top_k);
 
