@@ -188,3 +188,7 @@ See `docs/ARCHITECTURE_SDK.md`, `docs/GRAPH_ABI_V1.md` and `examples/custom_arch
 ## Current v1 scope
 
 Mercan v1 includes the portable model format, converter, exact tokenizer bridge, native runtime ABI, Architecture/Tokenizer SDK registries, experimental Graph ABI v1, local/Hugging Face CLI workflow and Linux packaging. An HTTP server/API layer and stable external shared-object plugin loader are intentionally left for later stages.
+
+## Gulec encoder
+
+Native K1 T-Free contextual encoder (separate from chat decode): [Gulec encoder export and API](docs/GULEC_ENCODER.md).

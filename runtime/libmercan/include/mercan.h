@@ -119,6 +119,26 @@ MERCAN_API int32_t mercan_token_to_piece(
     int32_t capacity,
     bool special);
 
+/* Gulec K1 T-Free encoder (run 1717933). Separate from autoregressive decode.
+ * IDs are native tokenizer IDs: roots 0..31999, morphs 0..336 (unshifted).
+ * Each offsets array contains units+1 entries, starts at zero and ends at
+ * the corresponding ID count. Exactly one document per call, no KV cache.
+ * Output is row-major [units,512], contextual vectors, not pooled/normalized
+ * sentence embeddings. Model is immutable and calls may run concurrently.
+ */
+typedef struct mercan_gulec_model mercan_gulec_model;
+#define MERCAN_GULEC_DIM 512u
+#define MERCAN_GULEC_MAX_UNITS 2048u
+MERCAN_API mercan_gulec_model * mercan_gulec_load(const char * path);
+MERCAN_API void mercan_gulec_free(mercan_gulec_model * model);
+MERCAN_API const char * mercan_gulec_last_error(void);
+MERCAN_API int32_t mercan_gulec_encode(
+    const mercan_gulec_model * model,
+    const int32_t * roots, size_t root_count, const uint32_t * root_offsets,
+    const int32_t * morphs, size_t morph_count, const uint32_t * morph_offsets,
+    uint32_t units, float * output, size_t output_count);
+
+
 #ifdef __cplusplus
 }
 #endif

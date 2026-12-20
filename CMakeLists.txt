@@ -28,6 +28,7 @@ set(MERCAN_RUNTIME_SOURCES
     runtime/libmercan/src/mercan.cpp
     core/model_loader.cpp
     core/generic_backend.cpp
+    architectures/gulec/encoder.cpp
     core/architecture_registry.cpp
     core/tokenizer_registry.cpp
     core/plugin_loader.cpp
@@ -54,6 +55,9 @@ target_include_directories(libmercan
         "${MERCAN_LLAMA_DIR}/include"
         "${MERCAN_LLAMA_DIR}/ggml/include")
 target_link_libraries(libmercan PUBLIC llama ${CMAKE_DL_LIBS})
+if(APPLE)
+    target_link_libraries(libmercan PUBLIC "-framework Accelerate")
+endif()
 
 if(MERCAN_BUILD_CLI)
     add_executable(mercan cli/main.cpp)

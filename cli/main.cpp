@@ -366,6 +366,7 @@ static void print_help() {
         << "Usage:\n"
         << "  mercan run <model.mercan|owner/repo[:file.mercan]> [options]\n"
         << "  mercan pull <owner/repo[:file.mercan]>\n"
+        << "  mercan gulec MODEL.gulec UNITS.txt\n"
         << "  mercan arch list\n"
         << "  mercan tokenizer list\n"
         << "  mercan graph abi\n"
@@ -591,6 +592,62 @@ static int command_tokenizer(int argc, char ** argv) {
     return 0;
 }
 
+
+static int command_gulec(int argc, char ** argv) {
+    if (argc != 4) die("usage: mercan gulec MODEL.gulec UNITS.txt");
+    std::ifstream f(argv[3]);
+    if (!f) die("cannot open Gulec units file");
+    std::vector<int32_t> roots, morphs;
+    std::vector<uint32_t> ro{0}, mo{0};
+    std::string line;
+    auto read_ids = [](const std::string & part, std::vector<int32_t> & ids, int max_id) {
+        std::istringstream input(part);
+        std::string word;
+        while (input >> word) {
+            size_t end=0;
+            long long value;
+            try { value=std::stoll(word,&end); }
+            catch (...) { die("invalid Gulec ID: "+word); return; }
+            if (end!=word.size() || value<0 || value>max_id) die("Gulec ID outside vocabulary: "+word);
+            ids.push_back(static_cast<int32_t>(value));
+        }
+    };
+    while (std::getline(f,line)) {
+        auto sep=line.find('|');
+        if (sep==std::string::npos || line.find('|',sep+1)!=std::string::npos)
+            die("each Gulec unit must be 'root IDs | morph IDs'");
+        if (ro.size()>MERCAN_GULEC_MAX_UNITS) die("too many Gulec units");
+        read_ids(line.substr(0,sep),roots,31999);
+        read_ids(line.substr(sep+1),morphs,336);
+        if (roots.size()-ro.back()<1 || roots.size()-ro.back()>64 || morphs.size()>UINT32_MAX)
+            die("invalid Gulec unit length");
+        ro.push_back(static_cast<uint32_t>(roots.size()));
+        mo.push_back(static_cast<uint32_t>(morphs.size()));
+    }
+    if (f.bad() || ro.size()==1) die("empty or unreadable Gulec units file");
+    auto * model=mercan_gulec_load(argv[2]);
+    if (!model) die(mercan_gulec_last_error());
+    uint32_t n=static_cast<uint32_t>(ro.size()-1);
+    std::vector<float> output(size_t(n)*MERCAN_GULEC_DIM);
+    int status=mercan_gulec_encode(model,roots.data(),roots.size(),ro.data(),
+        morphs.data(),morphs.size(),mo.data(),n,output.data(),output.size());
+    mercan_gulec_free(model);
+    if (status) die(mercan_gulec_last_error());
+    std::cout.precision(std::numeric_limits<float>::max_digits10);
+    std::cout << "[";
+    for(uint32_t i=0;i<n;++i) {
+        if(i) std::cout << ",";
+        std::cout << "[";
+        for(uint32_t j=0;j<MERCAN_GULEC_DIM;++j) {
+            if(j) std::cout << ",";
+            std::cout << output[size_t(i)*MERCAN_GULEC_DIM+j];
+        }
+        std::cout << "]";
+    }
+    std::cout << "]\n";
+    return 0;
+}
+
 int main(int argc, char ** argv) {
     if (argc < 2) { print_help(); return 0; }
     const std::string cmd = argv[1];
@@ -605,6 +662,7 @@ int main(int argc, char ** argv) {
         return 0;
     }
     if (cmd == "-h" || cmd == "--help" || cmd == "help") { print_help(); return 0; }
+    if (cmd == "gulec") return command_gulec(argc, argv);
     if (cmd == "arch") return command_arch(argc, argv);
     if (cmd == "tokenizer") return command_tokenizer(argc, argv);
     if (cmd == "graph") return command_graph(argc, argv);
