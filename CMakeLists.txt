@@ -140,3 +140,9 @@ install(FILES runtime/NedoTokenizer/LICENSE
     DESTINATION ${MERCAN_LICENSE_DIR} RENAME NedoTokenizer-LICENSE)
 install(FILES "${MERCAN_LLAMA_DIR}/LICENSE"
     DESTINATION ${MERCAN_LICENSE_DIR} RENAME llama.cpp-LICENSE)
+
+# Optional native multi-slot Gulec engine; existing libmercan ABI and default build are unchanged.
+option(MERCAN_BUILD_GULEC_NATIVE "Build dedicated LibTorch Gulec inference engine" OFF)
+if(MERCAN_BUILD_GULEC_NATIVE)
+    add_subdirectory(architectures/gulec)
+endif()

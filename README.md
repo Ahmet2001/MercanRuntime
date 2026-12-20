@@ -222,6 +222,12 @@ The NDSRF004 tokenizer also ships as a model-free C library. It provides encode,
 cargo build --release --manifest-path runtime/nedo004-ffi/Cargo.toml
 ```
 
+## Güleç vMTP (experimental native backend)
+
+The root-conditioned Güleç model has a dedicated C++/LibTorch engine with multi-slot decoding, signed CST and a RoPE KV cache. See [`architectures/gulec/README.md`](architectures/gulec/README.md) for checkpoint export, build, exact morphology service and CLI usage. The current experimental TorchScript model format runs through `mercan-gulec`, independently from the standard `.mercan` / `mercan run` ABI.
+
+The experimental [Güleç encoder benchmark](architectures/gulec/encoder/README.md) adds the paired BPE/Güleç native CUDA encoder path and verified H200 results. It is a standalone research runner, not yet part of the embedding API.
+
 ## Build from source
 
 You need CMake ≥ 3.16, a C++17 compiler, Rust/Cargo, Git and curl.
