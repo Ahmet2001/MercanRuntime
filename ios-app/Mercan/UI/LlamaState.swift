@@ -383,6 +383,7 @@ class LlamaState: ObservableObject {
     @Published var documentImportError: String?
     @Published var benchmarkResult: BenchmarkResult?
     @Published var isBenchmarking = false
+    private var isGulecProbing = false
 
     private var generationStartedAt: Date?
 
@@ -681,6 +682,7 @@ class LlamaState: ObservableObject {
 
     /// Loads the on-disk Mercan model if the runtime was unloaded (e.g. after video transcription).
     func ensureModelLoaded() async -> Bool {
+        guard !isGulecProbing else { return false }
         if inferenceEngine != nil { return true }
 
         if modelSuspendedForSpeech {
@@ -969,6 +971,7 @@ class LlamaState: ObservableObject {
     }
 
     func loadModel(modelUrl: URL) async throws {
+        guard !isGulecProbing else { throw GulecCPUProbe.Failure(message: "Gulec CPU probe is running.") }
         if isGenerating {
             await stop()
         }
@@ -1097,7 +1100,7 @@ class LlamaState: ObservableObject {
     }
 
     func suspendModelForSpeech() async {
-        guard inferenceEngine != nil else { return }
+        guard !isGulecProbing, inferenceEngine != nil else { return }
         if isGenerating { await stop() }
 
         suspendedModelURL = resolveModelFileURL()
@@ -1337,7 +1340,7 @@ class LlamaState: ObservableObject {
     }
 
     func complete(text: String) async {
-        guard !isGenerating else { return }
+        guard !isGenerating, !isGulecProbing else { return }
         if modelSuspendedForSpeech {
             let notice = ChatMessage(
                 content: "The language model is reloading after transcription. Please wait a moment and try again.",
@@ -1648,6 +1651,61 @@ class LlamaState: ObservableObject {
         messages = Array(messages.prefix(lastUserIndex))
         saveCurrentConversation()
         await complete(text: prompt)
+    }
+
+    /// Runs the isolated pretokenized CPU path without changing the chat model
+    /// selection or storing test prompts as messages. Release the existing
+    /// model first to avoid two model mappings competing for iPhone memory.
+    func runGulecCPUProbe(at source: URL) async throws -> String {
+        guard !isGenerating, !isBenchmarking, !isLoadingModel, !modelSuspendedForSpeech else {
+            throw GulecCPUProbe.Failure(message: "Stop other model activity before testing Gulec.")
+        }
+        var previousURL: URL?
+        if inferenceEngine != nil {
+            previousURL = modelFilesInDocuments().first {
+                $0.deletingPathExtension().lastPathComponent == currentModelName
+            }
+            guard previousURL != nil else {
+                throw GulecCPUProbe.Failure(message: "Cannot safely restore the currently loaded chat model.")
+            }
+        }
+        isGulecProbing = true
+        isBenchmarking = true
+        defer {
+            isGulecProbing = false
+            isBenchmarking = false
+        }
+        if previousURL != nil {
+            await inferenceEngine?.deinitialize()
+            inferenceEngine = nil
+        }
+        let result: Result<String, Error>
+        do {
+            let report = try await Task.detached(priority: .userInitiated) {
+                try GulecCPUProbe.run(at: source)
+            }.value
+            result = .success(report)
+        } catch {
+            result = .failure(error)
+        }
+        var restoreNote = ""
+        if let previousURL {
+            isLoadingModel = true
+            modelLoadProgress = 0
+            defer { isLoadingModel = false }
+            do {
+                try await initializeEngine(at: previousURL)
+                modelLoadError = nil
+            } catch {
+                modelLoadError = Self.describeLoadError(error)
+                restoreNote = "\nPrevious chat model could not reload: \(error.localizedDescription)"
+            }
+        }
+        switch result {
+        case .success(let report): return report + restoreNote
+        case .failure(let error):
+            throw GulecCPUProbe.Failure(message: error.localizedDescription + restoreNote)
+        }
     }
 
     func runBenchmark() async {

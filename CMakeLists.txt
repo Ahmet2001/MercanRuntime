@@ -29,6 +29,7 @@ set(MERCAN_RUNTIME_SOURCES
     core/model_loader.cpp
     core/generic_backend.cpp
     architectures/gulec/encoder.cpp
+    architectures/gulec/vmtp_decoder.cpp
     core/architecture_registry.cpp
     core/tokenizer_registry.cpp
     core/plugin_loader.cpp

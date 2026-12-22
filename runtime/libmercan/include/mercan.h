@@ -139,6 +139,37 @@ MERCAN_API int32_t mercan_gulec_encode(
     uint32_t units, float * output, size_t output_count);
 
 
+/* Experimental Gulec vMTP FP32 CPU decoder; separate from LFM3 and encoder.
+ * Input/output units use native lexical IDs [0,31999], morph IDs [0,336].
+ * The caller must use the exact V4 tokenizer and realize/fallback predicted
+ * programs before committing them as the next input. No EOS is supervised.
+ * Model weights are mmap read-only; contexts own KV, position and RNG.
+ * Calls on a single context must be serialized. Context retains model.
+ */
+typedef struct mercan_gulec_vmtp_model mercan_gulec_vmtp_model;
+typedef struct mercan_gulec_vmtp_context mercan_gulec_vmtp_context;
+#define MERCAN_GULEC_VMTP_DIM 896u
+#define MERCAN_GULEC_VMTP_MAX_SLOTS 64u
+typedef struct mercan_gulec_vmtp_unit {
+    uint32_t root_count, morph_count;
+    int32_t roots[64], morphs[64];
+} mercan_gulec_vmtp_unit;
+MERCAN_API const char * mercan_gulec_vmtp_last_error(void);
+MERCAN_API mercan_gulec_vmtp_model * mercan_gulec_vmtp_load(const char * path);
+MERCAN_API void mercan_gulec_vmtp_free(mercan_gulec_vmtp_model * model);
+MERCAN_API mercan_gulec_vmtp_context * mercan_gulec_vmtp_context_create(
+    const mercan_gulec_vmtp_model * model, uint32_t capacity, uint64_t seed);
+MERCAN_API void mercan_gulec_vmtp_context_free(mercan_gulec_vmtp_context * ctx);
+MERCAN_API int32_t mercan_gulec_vmtp_reset(mercan_gulec_vmtp_context * ctx, uint64_t seed);
+MERCAN_API uint32_t mercan_gulec_vmtp_position(const mercan_gulec_vmtp_context * ctx);
+MERCAN_API int32_t mercan_gulec_vmtp_decode_unit(
+    mercan_gulec_vmtp_context * ctx, const mercan_gulec_vmtp_unit * unit);
+MERCAN_API int32_t mercan_gulec_vmtp_predict(
+    mercan_gulec_vmtp_context * ctx, float temperature, uint32_t top_k,
+    mercan_gulec_vmtp_unit * predicted);
+MERCAN_API int32_t mercan_gulec_vmtp_hidden(
+    const mercan_gulec_vmtp_context * ctx, float * output, size_t count);
+
 #ifdef __cplusplus
 }
 #endif
