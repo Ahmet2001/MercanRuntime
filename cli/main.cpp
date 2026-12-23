@@ -7,6 +7,9 @@
 #include "mercan_tokenizer.h"
 
 #include <algorithm>
+#include <cmath>
+#include <memory>
+#include <random>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -45,6 +48,50 @@ static bool safe_hf_component(const std::string & s, bool allow_slash) {
     return true;
 }
 
+static std::string shell_quote(const std::string & s);
+
+// HF_TOKEN takes precedence over the Hugging Face CLI's cached token.
+// Never put a bearer credential on the curl command line or print it.
+static std::string hf_token() {
+    if (const char * t = std::getenv("HF_TOKEN"); t && *t) return t;
+    if (const char * disabled = std::getenv("HF_HUB_DISABLE_IMPLICIT_TOKEN");
+        disabled && std::string(disabled) == "1") return {};
+    fs::path path;
+    if (const char * p = std::getenv("HF_TOKEN_PATH"); p && *p) path = p;
+    else if (const char * p = std::getenv("HF_HOME"); p && *p) path = fs::path(p) / "token";
+    else if (const char * p = std::getenv("XDG_CACHE_HOME"); p && *p) path = fs::path(p) / "huggingface/token";
+    else if (const char * p = std::getenv("HOME"); p && *p) path = fs::path(p) / ".cache/huggingface/token";
+    if (path.empty()) return {};
+    std::ifstream in(path);
+    std::string token;
+    if (in) in >> token;
+    return token;
+}
+static int hf_download(const std::string & url, const fs::path & tmp) {
+    const std::string token = hf_token();
+    if (token.size() > 4096 || !std::all_of(token.begin(), token.end(), [](unsigned char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+               (c >= '0' && c <= '9') || c == '_' || c == '-';
+    })) die("invalid Hugging Face token; use hf auth login or HF_TOKEN");
+#ifdef _WIN32
+    // Windows direct builds still use their original public download path.
+    // Structured mmap decoder is POSIX-only; use WSL for authenticated vMTP.
+    if (!token.empty()) die("authenticated download requires Linux/WSL or hf download");
+    const std::string cmd = "curl.exe -q -fL --retry 3 --connect-timeout 20 -o \"" + tmp.string() + "\" \"" + url + "\"";
+    return std::system(cmd.c_str());
+#else
+    const std::string cmd = "curl -q -fL --retry 3 --connect-timeout 20 -o " +
+        shell_quote(tmp.string()) + " " + shell_quote(url);
+    if (token.empty()) return std::system(cmd.c_str());
+    FILE * pipe = popen((cmd + " --config -").c_str(), "w");
+    if (!pipe) return -1;
+    const std::string config = "header = \"Authorization: Bearer " + token + "\"\n";
+    const bool ok = std::fwrite(config.data(), 1, config.size(), pipe) == config.size();
+    const int rc = pclose(pipe);
+    return ok ? rc : -1;
+#endif
+}
+
 struct hf_spec {
     std::string repo;
     std::string filename = "model.mercan";
@@ -61,7 +108,9 @@ static hf_spec parse_hf_spec(const std::string & input) {
         out.repo.find('/', slash + 1) != std::string::npos) {
         die("Hugging Face model must be owner/repo or owner/repo:filename.mercan");
     }
-    if (!safe_hf_component(out.repo, true) || !safe_hf_component(out.filename, false)) {
+    const std::string owner = out.repo.substr(0, slash), name = out.repo.substr(slash + 1);
+    if (owner == "." || owner == ".." || name == "." || name == ".." ||
+        !safe_hf_component(out.repo, true) || !safe_hf_component(out.filename, false)) {
         die("invalid characters in Hugging Face model reference");
     }
     if (out.filename.size() < 7 || out.filename.substr(out.filename.size() - 7) != ".mercan") {
@@ -86,15 +135,10 @@ static fs::path pull_hf(const hf_spec & spec, bool force = false) {
     const std::string url = "https://huggingface.co/" + spec.repo + "/resolve/main/" + spec.filename + "?download=true";
     std::cout << "Pulling " << spec.repo << "/" << spec.filename << " from Hugging Face...\n";
 
-#ifdef _WIN32
-    const std::string cmd = "curl.exe -fL --retry 3 --connect-timeout 20 -o \"" + tmp.string() + "\" \"" + url + "\"";
-#else
-    const std::string cmd = "curl -fL --retry 3 --connect-timeout 20 -o '" + tmp.string() + "' '" + url + "'";
-#endif
-    const int rc = std::system(cmd.c_str());
+    const int rc = hf_download(url, tmp);
     if (rc != 0 || !fs::exists(tmp) || fs::file_size(tmp) == 0) {
         fs::remove(tmp, ec);
-        die("download failed; make sure curl is installed and the Hugging Face repository is public");
+        die("download failed; check curl, repository access and 'hf auth login' or HF_TOKEN");
     }
     fs::rename(tmp, dst, ec);
     if (ec) {
@@ -437,6 +481,10 @@ struct run_options {
     int gpu_layers = 0;
     bool gpu_layers_set = false;
     std::string device = "auto";
+    std::string preview_tokenizer;
+    uint32_t program_context = 1024;
+    bool program_context_set = false;
+    bool unsupported_program_option = false;
 };
 
 using chat_messages = std::vector<std::pair<std::string, std::string>>;
@@ -480,6 +528,87 @@ static std::string generate(mercan_model * model, const run_options & opt,
     return output.text;
 }
 
+// A structured model's next step is a whole provider-owned program.
+// The standard single-token sampler/session remains unchanged.
+static int run_program_model(const fs::path & path, const run_options & opt) {
+    if (opt.device == "cuda" || (opt.gpu_layers_set && opt.gpu_layers != 0))
+        die("structured Gulec vMTP currently supports CPU only; CUDA is not silently downgraded");
+    if (opt.web_search || opt.unsupported_program_option || opt.threads != 0)
+        die("structured preview supports raw prompts, temperature, top-k, seed, --context and -n only; no chat template, web search, thread tuning, top-p or repeat penalty");
+    if (opt.max_tokens <= 0 || opt.max_tokens > 4096 || opt.top_k <= 0 ||
+        !std::isfinite(opt.temperature) || opt.temperature < 0)
+        die("invalid program generation settings");
+    const auto model_path = path.string();
+    const char * preview = opt.preview_tokenizer.empty() ? nullptr : opt.preview_tokenizer.c_str();
+    uint64_t seed = opt.use_seed ? opt.seed : std::random_device{}();
+    std::unique_ptr<mercan_program_session, decltype(&mercan_program_free)> session(
+        mercan_program_open(model_path.c_str(), opt.program_context, seed, preview),
+        mercan_program_free);
+    if (!session) {
+        std::string msg = mercan_program_last_error();
+        if (opt.preview_tokenizer.empty() &&
+            msg == "model-declared structured tokenizer is not installed" &&
+            mercan_tokenizer_find_v1("gulec_v4_native017_preview"))
+            msg += "; for the Gulec research preview, explicitly pass --gulec-preview (0.17 tokenizer, not exact 0.21)";
+        die("structured model load failed: " + msg);
+    }
+    std::cerr << "Backend: cpu (structured programs)\n";
+    if (preview) std::cerr << "WARNING: explicit preview tokenizer " << preview
+                           << "; exact training-tokenizer parity is not guaranteed.\n";
+    std::cerr << "Raw text continuation; -n limits generated program units, not BPE tokens.\n";
+    auto generate_programs = [&](const std::string & prompt) -> bool {
+        const uint64_t turn_seed = opt.use_seed ? opt.seed : std::random_device{}();
+        const int n = mercan_program_prefill(session.get(), prompt.data(), prompt.size(), turn_seed);
+        if (n < 0) { std::cerr << "Prefill failed: " << mercan_program_last_error() << "\n"; return false; }
+        std::string pending;
+        // Preserve complete valid UTF-8 across program boundaries. Invalid
+        // lexical bytes are replaced explicitly rather than emitted as broken text.
+        auto emit = [&](bool final) {
+            size_t pos = 0;
+            while (pos < pending.size()) {
+                unsigned char lead = pending[pos];
+                size_t len = lead < 0x80 ? 1 : lead >= 0xc2 && lead <= 0xdf ? 2 :
+                    lead >= 0xe0 && lead <= 0xef ? 3 : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
+                if (len && pending.size() - pos < len && !final) break;
+                bool valid = len && pending.size() - pos >= len;
+                uint32_t cp = len == 1 ? lead : len == 2 ? lead & 31 : len == 3 ? lead & 15 : lead & 7;
+                if (valid) for (size_t j = 1; j < len; ++j) {
+                    unsigned char byte = pending[pos+j];
+                    if ((byte & 0xc0) != 0x80) { valid = false; break; }
+                    cp = (cp << 6) | (byte & 63);
+                }
+                if (valid && ((len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000) ||
+                    (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff)) valid = false;
+                if (valid) { std::cout.write(pending.data()+pos, len); pos += len; }
+                else { std::cout << "\xef\xbf\xbd"; ++pos; }
+            }
+            pending.erase(0, pos);
+            std::cout.flush();
+        };
+        int generated = 0;
+        for (; generated < opt.max_tokens; ++generated) {
+            char buf[16384];
+            const int count = mercan_program_next(session.get(), opt.temperature, uint32_t(opt.top_k), buf, sizeof buf);
+            if (count < 0) {
+                emit(true); std::cout << "\n";
+                std::cerr << "Generation failed: " << mercan_program_last_error() << "\n"; return false;
+            }
+            if (!count) break;
+            pending.append(buf, size_t(count)); emit(false);
+        }
+        emit(true); std::cout << "\n";
+        std::cerr << "Prompt: " << n << " units; generated: " << generated << " units.\n";
+        return true;
+    };
+    if (!opt.prompt.empty()) return generate_programs(opt.prompt) ? 0 : 1;
+    std::cout << "Gulec structured continuation ready. Each line is an independent prompt. /exit to quit.\n";
+    for (std::string line; std::cout << "> " << std::flush, std::getline(std::cin, line); ) {
+        if (line == "/exit" || line == "/quit") break;
+        if (!line.empty()) generate_programs(line);
+    }
+    return 0;
+}
+
 static void print_help() {
     std::cout
         << "Mercan CLI " << VERSION << "\n\n"
@@ -501,7 +630,10 @@ static void print_help() {
         << "  --role-system NAME      chat role header for system turns (default: sistem)\n"
         << "  --role-user NAME        chat role header for user turns (default: kullanici)\n"
         << "  --role-assistant NAME   chat role header for assistant turns (default: asistan)\n"
-        << "  -n, --max-tokens N      maximum generated tokens (default 256)\n"
+        << "  -n, --max-tokens N      maximum generated tokens/program units (default 256)\n"
+        << "  --gulec-preview         opt in to experimental native 0.17 Gulec tokenizer\n"
+        << "  --preview-tokenizer NAME  explicit registered structured preview provider\n"
+        << "  --context N            structured context positions (2..4096, default 1024)\n"
         << "  --temperature F         sampling temperature (default 0 = greedy)\n"
         << "  --seed N                reproducible sampling seed (0..4294967295)\n"
         << "  --top-k N               top-k sampling (default 40)\n"
@@ -560,16 +692,19 @@ static int command_run(int argc, char ** argv) {
             return argv[i];
         };
         if (a == "-p" || a == "--prompt") opt.prompt = need(a.c_str());
-        else if (a == "-s" || a == "--system") opt.system = need(a.c_str());
-        else if (a == "--role-system") opt.role_system = need(a.c_str());
-        else if (a == "--role-user") opt.role_user = need(a.c_str());
-        else if (a == "--role-assistant") opt.role_assistant = need(a.c_str());
+        else if (a == "-s" || a == "--system") { opt.system = need(a.c_str()); opt.unsupported_program_option = !opt.system.empty() || opt.unsupported_program_option; }
+        else if (a == "--gulec-preview") opt.preview_tokenizer = "gulec_v4_native017_preview";
+        else if (a == "--preview-tokenizer") opt.preview_tokenizer = need(a.c_str());
+        else if (a == "--context") { const auto value = std::stoi(need(a.c_str())); if (value < 2 || value > 4096) die("context must be 2..4096"); opt.program_context = uint32_t(value); opt.program_context_set = true; }
+        else if (a == "--role-system") { opt.role_system = need(a.c_str()); opt.unsupported_program_option = true; }
+        else if (a == "--role-user") { opt.role_user = need(a.c_str()); opt.unsupported_program_option = true; }
+        else if (a == "--role-assistant") { opt.role_assistant = need(a.c_str()); opt.unsupported_program_option = true; }
         else if (a == "-n" || a == "--max-tokens") opt.max_tokens = std::stoi(need(a.c_str()));
         else if (a == "--temperature") opt.temperature = std::stof(need(a.c_str()));
         else if (a == "--top-k") opt.top_k = std::stoi(need(a.c_str()));
-        else if (a == "--top-p") opt.top_p = std::stof(need(a.c_str()));
-        else if (a == "--repeat-penalty") opt.repeat_penalty = std::stof(need(a.c_str()));
-        else if (a == "--repeat-last-n") opt.repeat_last_n = std::stoi(need(a.c_str()));
+        else if (a == "--top-p") { opt.top_p = std::stof(need(a.c_str())); opt.unsupported_program_option = true; }
+        else if (a == "--repeat-penalty") { opt.repeat_penalty = std::stof(need(a.c_str())); opt.unsupported_program_option = true; }
+        else if (a == "--repeat-last-n") { opt.repeat_last_n = std::stoi(need(a.c_str())); opt.unsupported_program_option = true; }
         else if (a == "--seed") {
             const auto value = need(a.c_str());
             size_t end = 0;
@@ -596,6 +731,21 @@ static int command_run(int argc, char ** argv) {
     if (opt.gpu_layers < -1) die("gpu-layers must be >= -1");
     if (opt.device == "cpu" && opt.gpu_layers_set && opt.gpu_layers != 0) die("device=cpu conflicts with GPU layers");
     if (opt.device == "cuda" && opt.gpu_layers_set && opt.gpu_layers == 0) die("device=cuda conflicts with gpu-layers=0");
+    // Resolve the architecture before automatic CUDA placement. Explicit
+    // device requests still retain their existing validation semantics.
+    if (opt.device == "cuda" && !mercan_cuda_available_v1())
+        die("CUDA requested but unavailable in this runtime. Check 'mercan devices', the CUDA build and NVIDIA driver.");
+    fs::path model_path = resolve_model(opt.model);
+    std::cout << "Loading " << model_path << "...\n";
+    const int program = mercan_program_probe(model_path.string().c_str());
+    if (program < 0) die(std::string("model metadata: ") + mercan_program_last_error());
+    if (program == 1) {
+        const int rc = run_program_model(model_path, opt);
+        mercan_backend_free();
+        return rc;
+    }
+    if (!opt.preview_tokenizer.empty() || opt.program_context_set)
+        die("structured tokenizer/context options require a structured model");
     if (opt.device == "auto") {
         if (opt.gpu_layers_set) opt.device = opt.gpu_layers == 0 ? "cpu" : "cuda";
         else opt.device = mercan_cuda_available_v1() ? "cuda" : "cpu";
@@ -605,8 +755,6 @@ static int command_run(int argc, char ** argv) {
     if (opt.device == "cuda" && !mercan_cuda_available_v1())
         die("CUDA requested but unavailable in this runtime. Check 'mercan devices', the CUDA build and NVIDIA driver.");
     mp.n_gpu_layers = opt.gpu_layers;
-    fs::path model_path = resolve_model(opt.model);
-    std::cout << "Loading " << model_path << "...\n";
     mercan_model * model = mercan_model_load_device_v1(model_path.string().c_str(), mp, opt.device.c_str());
     if (!model) die(std::string("model load failed: ") + mercan_last_error());
     std::cout << "Backend: " << mercan_model_device_v1(model) << "\n";
@@ -669,6 +817,7 @@ static int command_arch(int argc, char ** argv) {
         if (arch->flags & MERCAN_ARCH_TENSOR_ABI_V1) std::cout << "\ttensor-abi-v1";
         if (arch->flags & MERCAN_ARCH_KV_ABI_V1) std::cout << "\tkv-abi-v1";
         if (arch->flags & MERCAN_ARCH_GRAPH_CALLBACK_V1) std::cout << "\tgraph-callback-v1";
+        if (arch->flags & MERCAN_ARCH_PROGRAM_V1) std::cout << "\tprogram-v1";
         if (arch->flags & MERCAN_ARCH_BUILTIN) std::cout << "\tbuiltin";
         std::cout << "\n";
     }
@@ -746,6 +895,8 @@ static int command_tokenizer(int argc, char ** argv) {
         std::cout << tok->name;
         if (tok->display_name && *tok->display_name) std::cout << "\t" << tok->display_name;
         if (tok->flags & MERCAN_TOKENIZER_BACKEND_MANAGED) std::cout << "\tbackend-managed";
+        if (tok->flags & MERCAN_TOKENIZER_PROGRAM_V1) std::cout << "\tprogram-v1";
+        if (tok->flags & MERCAN_TOKENIZER_PREVIEW) std::cout << "\tpreview";
         if (tok->flags & MERCAN_TOKENIZER_BUILTIN) std::cout << "\tbuiltin";
         std::cout << "\n";
     }

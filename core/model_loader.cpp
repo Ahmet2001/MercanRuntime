@@ -50,6 +50,17 @@ double metadata_get_f64(const mercan_metadata_v1 * metadata, const char * key, d
     }
 }
 
+const uint8_t * metadata_get_bytes(const mercan_metadata_v1 * metadata, const char * key, size_t * length) {
+    if (length) *length = 0;
+    if (!metadata || !metadata->userdata || !key || !length) return nullptr;
+    auto * ctx = static_cast<const gguf_context *>(metadata->userdata);
+    const int64_t id = gguf_find_key(ctx, key);
+    if (id < 0 || gguf_get_kv_type(ctx, id) != GGUF_TYPE_ARRAY ||
+        gguf_get_arr_type(ctx, id) != GGUF_TYPE_UINT8) return nullptr;
+    *length = gguf_get_arr_n(ctx, id);
+    return static_cast<const uint8_t *>(gguf_get_arr_data(ctx, id));
+}
+
 }
 
 mercan_metadata_probe::mercan_metadata_probe() {
@@ -60,6 +71,7 @@ mercan_metadata_probe::mercan_metadata_probe() {
     view.get_string = metadata_get_string;
     view.get_i64 = metadata_get_i64;
     view.get_f64 = metadata_get_f64;
+    view.get_bytes = metadata_get_bytes;
 }
 
 mercan_metadata_probe::~mercan_metadata_probe() {

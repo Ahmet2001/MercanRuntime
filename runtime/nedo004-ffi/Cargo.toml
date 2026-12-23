@@ -9,4 +9,5 @@ crate-type = ["staticlib", "cdylib"]
 
 [dependencies]
 nedo-tokenizer = { path = "../NedoTokenizer/crates/nedo-tokenizer" }
+nedo-morph-bundle = { path = "../NedoTokenizer/crates/nedo-morph-bundle" }
 sha2 = "0.10"
