@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import MercanRuntime
 
 struct Model: Identifiable {
     var id = UUID()
@@ -384,6 +385,19 @@ class LlamaState: ObservableObject {
     @Published var benchmarkResult: BenchmarkResult?
     @Published var isBenchmarking = false
     private var isGulecProbing = false
+    @Published var enableGulecPreview = UserDefaults.standard.bool(forKey: "enableGulecPreview") {
+        didSet { UserDefaults.standard.set(enableGulecPreview, forKey: "enableGulecPreview") }
+    }
+    @Published private(set) var usingGulecPreview = false
+    var effectiveContextSize: UInt32 { usingGulecPreview ? min(contextSize, 1024) : contextSize }
+    private func isProgramModel(_ url: URL) -> Bool {
+        url.path.withCString { mercan_program_probe($0) == 1 }
+    }
+    private func checkProgramOptIn(_ url: URL) throws {
+        if isProgramModel(url) && !enableGulecPreview {
+            throw GulecCPUProbe.Failure(message: "Gulec uses a structured decoder. Enable the explicitly experimental Gulec tokenizer in Manage Models, or run the exact pretokenized benchmark. Exact Zemberek 0.21 is not installed.")
+        }
+    }
 
     private var generationStartedAt: Date?
 
@@ -571,7 +585,7 @@ class LlamaState: ObservableObject {
     }
 
     private func resolveModelFileURL() -> URL? {
-        let models = modelFilesInDocuments()
+        let models = modelFilesInDocuments().filter { enableGulecPreview || !isProgramModel($0) }
         guard !models.isEmpty else { return nil }
 
         #if targetEnvironment(simulator)
@@ -657,8 +671,13 @@ class LlamaState: ObservableObject {
     #endif
 
     private func initializeEngine(at modelURL: URL) async throws {
-        let engine = MercanRuntimeEngine()
+        try checkProgramOptIn(modelURL)
+        let structured = isProgramModel(modelURL)
+        let engine: InferenceEngine
+        if structured { engine = GulecProgramEngine() }
+        else { engine = MercanRuntimeEngine() }
         inferenceEngine = engine
+        usingGulecPreview = structured
         do {
             try await engine.initialize(modelPath: modelURL.path(), contextSize: contextSize) { [weak self] progress in
                 Task { @MainActor in
@@ -671,6 +690,7 @@ class LlamaState: ObservableObject {
         } catch {
             modelSupportsReasoning = false
             inferenceEngine = nil
+            usingGulecPreview = false
             throw error
         }
         currentModelName = modelURL.deletingPathExtension().lastPathComponent
@@ -972,6 +992,7 @@ class LlamaState: ObservableObject {
 
     func loadModel(modelUrl: URL) async throws {
         guard !isGulecProbing else { throw GulecCPUProbe.Failure(message: "Gulec CPU probe is running.") }
+        try checkProgramOptIn(modelUrl)
         if isGenerating {
             await stop()
         }
@@ -1135,6 +1156,9 @@ class LlamaState: ObservableObject {
 
     private func chatMessagesForInference() async -> [(role: String, content: String)] {
         var chatMessages: [(role: String, content: String)] = []
+        if usingGulecPreview {
+            return messages.map { (role: $0.isUser ? "user" : "assistant", content: $0.isUser ? $0.content : $0.displayContent) }
+        }
         if webSearchEnabled {
             chatMessages.append((
                 role: "system",
@@ -1277,7 +1301,7 @@ class LlamaState: ObservableObject {
             )
             if isStopped { return "" }
 
-            guard webSearchEnabled,
+            guard !usingGulecPreview, webSearchEnabled,
                   let calls = WebSearchService.parseToolCalls(from: assistantTurn),
                   !calls.isEmpty
             else {
@@ -1392,24 +1416,26 @@ class LlamaState: ObservableObject {
         do {
             // Build full conversation history for multi-turn
             var chatMessages: [(role: String, content: String)] = []
-            if webSearchEnabled {
+            if !usingGulecPreview && webSearchEnabled {
                 chatMessages.append((
                     role: "system",
                     content: WebSearchService.augmentedSystemPrompt(base: systemPrompt)
                 ))
-            } else if !systemPrompt.isEmpty {
+            } else if !usingGulecPreview && !systemPrompt.isEmpty {
                 chatMessages.append((role: "system", content: systemPrompt))
             }
-            await appendTranscriptContext(to: &chatMessages)
-            appendDocumentContext(to: &chatMessages, query: text)
+            if !usingGulecPreview {
+                await appendTranscriptContext(to: &chatMessages)
+                appendDocumentContext(to: &chatMessages, query: text)
+            }
             for msg in messages {
                 chatMessages.append((role: msg.isUser ? "user" : "assistant",
                                      content: msg.isUser ? msg.content : msg.displayContent))
             }
 
             // Context overflow handling
-            let budgetFraction = webSearchEnabled ? 0.72 : 0.95
-            let budget = Int(Double(contextSize) * budgetFraction)
+            let budgetFraction = usingGulecPreview ? 0.85 : (webSearchEnabled ? 0.72 : 0.95)
+            let budget = Int(Double(effectiveContextSize) * budgetFraction)
             var currentTokenCount = await inferenceEngine.countTokens(for: chatMessages)
             lastPromptTokenCount = currentTokenCount
             contextTokenCount = currentTokenCount
@@ -1490,7 +1516,7 @@ class LlamaState: ObservableObject {
             }
 
             // Generate title after first exchange (user + assistant = 2 messages)
-            if messages.count == 2 {
+            if !usingGulecPreview && messages.count == 2 {
                 await generateTitle(
                     userMessage: text,
                     assistantMessage: savedRaw
@@ -1591,7 +1617,7 @@ class LlamaState: ObservableObject {
 
     var contextUsageFraction: Double {
         guard contextSize > 0 else { return 0 }
-        return min(1, Double(contextTokenCount) / Double(contextSize))
+        return min(1, Double(contextTokenCount) / Double(max(1, effectiveContextSize)))
     }
 
     var currentGenerationPreset: GenerationPreset {

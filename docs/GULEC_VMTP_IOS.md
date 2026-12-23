@@ -28,3 +28,9 @@ To reproduce the host test with the separately exported model and its cpu_refere
     python3 tests/gulec_vmtp_cpu_parity.py ./libvmtp.so /path/to/export/result
 
 On macOS use clang++ -dynamiclib -framework Accelerate instead of -shared. The checkpoint/reference files are not in GitHub.
+
+
+## Opt-in raw-text research preview (Program SDK)
+The program architecture is registered through the append-only Architecture SDK, and a separate custom tokenizer provider is registered as gulec_v4_native017_preview. Exact gulec_mixed_root_control_v4 remains the declared model contract; the runtime will reject implicit substitution. In Manage Models explicitly enable the experimental tokenizer, then import/select the existing model. The app uses a separate structured session, actual native root/morph prediction and realization, and commits the realized program (including lexical fallback when necessary). No LFM loader or fake single-token logits are used.
+
+This is an opt-in research continuation mode only, not exact Zemberek 0.21. The earlier native 0.17.2 pilot had 213/300 exact mixed-ID+lexical+byte checks and 48/48 historical output traces. See the host regression for current results. It ignores web tools, instruction templates, document grounding, reasoning and sampling knobs other than temperature and top-k. The base model is not instruction-tuned. Context is capped at 1024 native positions and generation at 128 programs; report units/s, not BPE tokens/s. Existing LFM and exact pretokenized benchmark remain separate. The correct long-term solution is an exact portable 0.21 tokenizer provider and full parity gate.

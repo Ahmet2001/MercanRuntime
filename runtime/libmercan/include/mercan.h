@@ -170,6 +170,41 @@ MERCAN_API int32_t mercan_gulec_vmtp_predict(
 MERCAN_API int32_t mercan_gulec_vmtp_hidden(
     const mercan_gulec_vmtp_context * ctx, float * output, size_t count);
 
+/* Structured program API: one context position may contain multiple IDs.
+ * The serialized program is provider-owned. A native program backend and its
+ * tokenizer are registered through the append-only SDK v1 descriptors.
+ * No executable code is loaded from model files. Contexts are serialized.
+ */
+#define MERCAN_PROGRAM_MAX_IDS 128u
+typedef struct mercan_program_v1 {
+    uint32_t count;
+    mercan_token ids[MERCAN_PROGRAM_MAX_IDS];
+} mercan_program_v1;
+typedef struct mercan_program_session mercan_program_session;
+MERCAN_API const char * mercan_program_last_error(void);
+/* 1: registered structured architecture; 0: ordinary/unknown; -1: invalid file */
+MERCAN_API int32_t mercan_program_probe(const char * path);
+/* NULL/empty override: require exactly the model-declared tokenizer.
+ * An explicit alternative must be a registered preview provider whose
+ * validation accepts the model contract. Preview is never automatic.
+ */
+MERCAN_API mercan_program_session * mercan_program_open(
+    const char * path, uint32_t capacity, uint64_t seed, const char * preview_tokenizer);
+MERCAN_API void mercan_program_free(mercan_program_session * session);
+MERCAN_API int32_t mercan_program_count(
+    mercan_program_session * session, const char * text, size_t length);
+MERCAN_API int32_t mercan_program_prefill(
+    mercan_program_session * session, const char * text, size_t length, uint64_t seed);
+/* One full predicted, realized and committed program. Returns byte count,
+ * 0 at context limit, or -1 on error. The caller buffers partial UTF-8.
+ * Use a 16 KiB output buffer; never split a program into ordinary tokens.
+ */
+MERCAN_API int32_t mercan_program_next(
+    mercan_program_session * session, float temperature, uint32_t top_k,
+    char * output, int32_t capacity);
+MERCAN_API int32_t mercan_program_reset(mercan_program_session * session, uint64_t seed);
+MERCAN_API uint32_t mercan_program_position(const mercan_program_session * session);
+
 #ifdef __cplusplus
 }
 #endif

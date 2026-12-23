@@ -51,9 +51,9 @@ struct BenchmarkView: View {
             if let result = llamaState.benchmarkResult {
                 Section("Latest result") {
                     DiagnosticBenchmarkRow(label: "Model", value: result.modelName)
-                    DiagnosticBenchmarkRow(label: "Tokens", value: "\(result.generatedTokens)")
+                    DiagnosticBenchmarkRow(label: llamaState.usingGulecPreview ? "Programs" : "Tokens", value: "\(result.generatedTokens)")
                     DiagnosticBenchmarkRow(label: "Duration", value: String(format: "%.2f s", result.duration))
-                    DiagnosticBenchmarkRow(label: "Throughput", value: String(format: "%.1f tok/s", result.tokensPerSecond))
+                    DiagnosticBenchmarkRow(label: "Throughput", value: String(format: llamaState.usingGulecPreview ? "%.1f units/s" : "%.1f tok/s", result.tokensPerSecond))
                 }
             }
         }

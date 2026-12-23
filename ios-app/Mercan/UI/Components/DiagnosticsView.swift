@@ -14,9 +14,9 @@ struct DiagnosticsView: View {
             Section("Runtime") {
                 DiagnosticRow(label: "libmercan", value: runtimeVersion)
                 DiagnosticRow(label: "Model", value: llamaState.currentModelName.isEmpty ? "Not loaded" : llamaState.currentModelName)
-                DiagnosticRow(label: "Context", value: "\(llamaState.contextSize) tokens")
-                DiagnosticRow(label: "Prompt tokens", value: "\(llamaState.lastPromptTokenCount)")
-                DiagnosticRow(label: "Generated tokens", value: "\(llamaState.generatedTokenCount)")
+                DiagnosticRow(label: "Context", value: "\(llamaState.effectiveContextSize) \(llamaState.usingGulecPreview ? "programs" : "tokens")")
+                DiagnosticRow(label: llamaState.usingGulecPreview ? "Prompt programs" : "Prompt tokens", value: "\(llamaState.lastPromptTokenCount)")
+                DiagnosticRow(label: llamaState.usingGulecPreview ? "Generated programs" : "Generated tokens", value: "\(llamaState.generatedTokenCount)")
             }
 
             Section("Device") {
@@ -27,8 +27,10 @@ struct DiagnosticsView: View {
 
             Section("Last generation") {
                 DiagnosticRow(label: "Duration", value: String(format: "%.2f s", llamaState.lastGenerationDuration))
-                DiagnosticRow(label: "Speed", value: String(format: "%.1f tok/s", llamaState.lastGenerationTokensPerSecond))
-                DiagnosticRow(label: "Confidence proxy", value: String(format: "%.0f%%", llamaState.modelConfidence * 100))
+                DiagnosticRow(label: "Speed", value: String(format: llamaState.usingGulecPreview ? "%.1f units/s" : "%.1f tok/s", llamaState.lastGenerationTokensPerSecond))
+                if !llamaState.usingGulecPreview {
+                    DiagnosticRow(label: "Confidence proxy", value: String(format: "%.0f%%", llamaState.modelConfidence * 100))
+                }
             }
 
             if let document = llamaState.attachedDocument {

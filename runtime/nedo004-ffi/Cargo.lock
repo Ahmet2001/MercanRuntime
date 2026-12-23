@@ -108,6 +108,7 @@ dependencies = [
 name = "nedo004-ffi"
 version = "0.2.0"
 dependencies = [
+ "nedo-morph-bundle",
  "nedo-tokenizer",
  "sha2",
 ]

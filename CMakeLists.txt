@@ -30,6 +30,8 @@ set(MERCAN_RUNTIME_SOURCES
     core/generic_backend.cpp
     architectures/gulec/encoder.cpp
     architectures/gulec/vmtp_decoder.cpp
+    architectures/gulec/program_arch.cpp
+    core/program_backend.cpp
     core/architecture_registry.cpp
     core/tokenizer_registry.cpp
     core/plugin_loader.cpp
@@ -45,6 +47,11 @@ if(MERCAN_BUILD_SHARED)
     target_compile_definitions(libmercan PRIVATE MERCAN_BUILD_SHARED=1)
 else()
     add_library(libmercan STATIC ${MERCAN_RUNTIME_SOURCES})
+endif()
+option(MERCAN_GULEC_PREVIEW "Build optional native 0.17 morphology research codec (not exact 0.21)" OFF)
+if(MERCAN_GULEC_PREVIEW)
+    target_sources(libmercan PRIVATE architectures/gulec/preview_tokenizer.cpp)
+    target_compile_definitions(libmercan PRIVATE MERCAN_GULEC_PREVIEW=1)
 endif()
 set_target_properties(libmercan PROPERTIES OUTPUT_NAME mercan)
 target_include_directories(libmercan

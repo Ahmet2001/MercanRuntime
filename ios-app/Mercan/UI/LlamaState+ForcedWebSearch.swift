@@ -38,6 +38,12 @@ extension LlamaState {
             }
         }
 
+        guard !usingGulecPreview else {
+            modelLoadError = "Web tools are not available in Gulec research preview."
+            onSearchCompleted()
+            return
+        }
+
         guard let modelURL = forcedSearchModelURL() else {
             modelLoadError = String(localized: "No model file found on device.")
             onSearchCompleted()

@@ -24,3 +24,6 @@ void mercan_register_nedolm_architecture(void);
 void mercan_register_ndsurf004_tokenizer(void);
 void mercan_register_lfm3_architecture(void);
 void mercan_register_gguf_vocab_tokenizer(void);
+
+void mercan_register_gulec_program_architecture(void);
+void mercan_register_gulec_preview_tokenizer(void);

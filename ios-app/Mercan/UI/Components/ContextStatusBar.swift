@@ -5,7 +5,7 @@ struct ContextStatusBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Label("On device", systemImage: "iphone")
+            Label(llamaState.usingGulecPreview ? "Gulec PREVIEW" : "On device", systemImage: "iphone")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -17,7 +17,7 @@ struct ContextStatusBar: View {
                     .frame(width: 56)
                     .tint(llamaState.contextUsageFraction > 0.85 ? .orange : MercanTheme.coral)
 
-                Text("\(llamaState.contextTokenCount)/\(llamaState.contextSize)")
+                Text("\(llamaState.contextTokenCount)/\(llamaState.effectiveContextSize)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -25,7 +25,7 @@ struct ContextStatusBar: View {
             Spacer()
 
             if llamaState.lastGenerationTokensPerSecond > 0 {
-                Text(String(format: "%.1f tok/s", llamaState.lastGenerationTokensPerSecond))
+                Text(String(format: llamaState.usingGulecPreview ? "%.1f units/s" : "%.1f tok/s", llamaState.lastGenerationTokensPerSecond))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

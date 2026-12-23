@@ -98,6 +98,14 @@ struct ManageModelsView: View {
                     }
                 }
 
+                Section("Gulec research preview") {
+                    Toggle("Enable experimental Gulec tokenizer", isOn: $llamaState.enableGulecPreview)
+                        .disabled(llamaState.usingGulecPreview || llamaState.isGenerating || llamaState.isLoadingModel || llamaState.isBenchmarking)
+                    Text("Opt-in only. Uses native 0.17 morphology, not the checkpoint's exact Zemberek 0.21 (previous mixed-ID parity 213/300). Raw base-model continuation, no chat training, reasoning, web tools or document grounding. CPU only, max 1024 program positions and 128 generated units. Temperature and top-k only. Switch to another model before disabling.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section {
                     LoadCustomButton(llamaState: llamaState)
                     InputButton(llamaState: llamaState)

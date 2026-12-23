@@ -189,3 +189,7 @@ mod tests {
         assert_eq!(s.sha256, EMBEDDED_SHA256);
     }
 }
+
+// Isolated opt-in 0.17.2 preview codec; legacy NDSRF004 state is unchanged.
+mod gulec_lex;
+mod gulec_morph;

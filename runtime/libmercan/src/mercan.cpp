@@ -221,6 +221,11 @@ mercan_model * mercan_model_load(const char * path, mercan_model_params params) 
             }
         }
 
+        if (arch->flags & MERCAN_ARCH_PROGRAM_V1) {
+            set_error("structured architecture '" + arch_name + "' requires the Mercan program session API, not the single-token graph API");
+            return nullptr;
+        }
+
         std::string tokenizer_name = mercan_metadata_string(&metadata.view, "mercan.tokenizer.type");
         if (tokenizer_name.empty() && arch->default_tokenizer) tokenizer_name = arch->default_tokenizer;
 
