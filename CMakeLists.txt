@@ -27,6 +27,9 @@ set(MERCAN_RUNTIME_SOURCES
     runtime/libmercan/src/mercan.cpp
     runtime/libmercan/src/generation.cpp
     core/model_loader.cpp
+    core/program_backend.cpp
+    architectures/gulec/vmtp_decoder.cpp
+    architectures/gulec/program_arch.cpp
     core/generic_backend.cpp
     core/architecture_registry.cpp
     core/tokenizer_registry.cpp
@@ -42,6 +45,11 @@ if(MERCAN_BUILD_SHARED)
 else()
     add_library(libmercan STATIC ${MERCAN_RUNTIME_SOURCES})
 endif()
+option(MERCAN_GULEC_PREVIEW "Build opt-in Gulec native 0.17 tokenizer preview" ON)
+if(MERCAN_GULEC_PREVIEW)
+    target_sources(libmercan PRIVATE architectures/gulec/preview_tokenizer.cpp)
+    target_compile_definitions(libmercan PRIVATE MERCAN_GULEC_PREVIEW=1)
+endif()
 set_target_properties(libmercan PROPERTIES OUTPUT_NAME mercan)
 target_include_directories(libmercan
     PUBLIC
@@ -53,6 +61,9 @@ target_include_directories(libmercan
         "${MERCAN_LLAMA_DIR}/src"
         "${MERCAN_LLAMA_DIR}/ggml/include")
 target_link_libraries(libmercan PUBLIC llama ${CMAKE_DL_LIBS})
+if(APPLE)
+    target_link_libraries(libmercan PUBLIC "-framework Accelerate")
+endif()
 
 add_executable(mercan cli/main.cpp)
 target_link_libraries(mercan PRIVATE libmercan)

@@ -25,6 +25,8 @@ typedef struct mercan_metadata_v1 {
     const char * (*get_string)(const struct mercan_metadata_v1 * metadata, const char * key);
     int64_t (*get_i64)(const struct mercan_metadata_v1 * metadata, const char * key, int64_t fallback);
     double (*get_f64)(const struct mercan_metadata_v1 * metadata, const char * key, double fallback);
+    /* Optional append-only view of ARRAY<UINT8> metadata; callback lifetime only. */
+    const uint8_t * (*get_bytes)(const struct mercan_metadata_v1 * metadata, const char * key, size_t * length);
 } mercan_metadata_v1;
 
 enum mercan_arch_flags_v1 {
@@ -40,6 +42,7 @@ enum mercan_arch_flags_v1 {
     MERCAN_ARCH_KV_ABI_V1 = 1ull << 4,
     /* Architecture provides an executable Graph ABI v1 build callback. */
     MERCAN_ARCH_GRAPH_CALLBACK_V1 = 1ull << 5,
+    MERCAN_ARCH_PROGRAM_V1 = 1ull << 6,
 };
 
 #define MERCAN_ARCH_GRAPH_INVOCATION_ABI_VERSION 1u
@@ -65,6 +68,21 @@ typedef struct mercan_arch_graph_invocation_v1 {
 #define MERCAN_ARCH_GRAPH_INVOCATION_V1_BASE_SIZE \
     (offsetof(mercan_arch_graph_invocation_v1, input_tokens) + sizeof(((mercan_arch_graph_invocation_v1 *) 0)->input_tokens))
 
+/* Native structured execution ABI. Programs are complete provider-owned
+ * frames. Context state and model lifetime are owned by the returned state.
+ */
+typedef struct mercan_program_arch_v1 {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    void * (*open)(const char * path, uint32_t capacity, uint64_t seed);
+    void (*close)(void * state);
+    int32_t (*reset)(void * state, uint64_t seed);
+    int32_t (*decode)(void * state, const mercan_program_v1 * program);
+    int32_t (*predict)(void * state, float temperature, uint32_t top_k, mercan_program_v1 * program);
+    uint32_t (*position)(const void * state);
+    const char * (*last_error)(void);
+} mercan_program_arch_v1;
+
 typedef struct mercan_architecture_v1 {
     uint32_t abi_version;
     uint32_t struct_size;
@@ -86,6 +104,7 @@ typedef struct mercan_architecture_v1 {
     int (*build_graph)(const mercan_arch_graph_invocation_v1 * invocation,
                        char * error,
                        size_t error_capacity);
+    const mercan_program_arch_v1 * program;
 } mercan_architecture_v1;
 
 /* Minimum v1 descriptor prefix: identity/defaults/flags. Callbacks are optional. */

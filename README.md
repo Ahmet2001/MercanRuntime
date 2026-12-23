@@ -224,7 +224,17 @@ cargo build --release --manifest-path runtime/nedo004-ffi/Cargo.toml
 
 ## Güleç vMTP (experimental native backend)
 
-The root-conditioned Güleç model has a dedicated C++/LibTorch engine with multi-slot decoding, signed CST and a RoPE KV cache. See [`architectures/gulec/README.md`](architectures/gulec/README.md) for checkpoint export, build, exact morphology service and CLI usage. The current experimental TorchScript model format runs through `mercan-gulec`, independently from the standard `.mercan` / `mercan run` ABI.
+The root-conditioned Güleç model also has a native structured CPU backend for the FP32 `.mercan` research checkpoint.
+
+```bash
+# Private HF repository: authenticate locally (hf auth login or HF_TOKEN).
+mercan run MercanAI/Gulec-291M-1B-Base --gulec-preview -p "Türkiye'nin başkenti" -n 32
+mercan run ./model.mercan --gulec-preview --device cpu
+```
+
+The experimental native 0.17 morphology provider is opt-in, **not** exact Zemberek 0.21 (213/300 exact mixed-ID checks, 300/300 byte round-trips). Without opt-in the runtime requires the checkpoint's exact declared tokenizer. This is raw base-model continuation: CPU only, each interactive line is independent; `-n` counts program units, not BPE tokens. Temperature, top-k and seed are supported, not chat templates, web search, top-p, repeat penalty or GPU offload. See [Program SDK](docs/PROGRAM_SDK_V1.md). Existing NedoLM/CUDA session paths are unchanged.
+
+The original standalone C++/LibTorch engine has multi-slot decoding, signed CST and a RoPE KV cache. See [`architectures/gulec/README.md`](architectures/gulec/README.md) for checkpoint export, build, exact morphology service and CLI usage. The current experimental TorchScript model format runs through `mercan-gulec`, independently from the standard `.mercan` / `mercan run` ABI.
 
 The experimental [Güleç encoder benchmark](architectures/gulec/encoder/README.md) adds the paired BPE/Güleç native CUDA encoder path and verified H200 results. It is a standalone research runner, not yet part of the embedding API.
 

@@ -7,5 +7,9 @@ void mercan_ensure_builtin_plugins(void) {
     std::call_once(once, [] {
         mercan_register_nedolm_architecture();
         mercan_register_ndsurf004_tokenizer();
+        mercan_register_gulec_program_architecture();
+#if defined(MERCAN_GULEC_PREVIEW)
+        mercan_register_gulec_preview_tokenizer();
+#endif
     });
 }

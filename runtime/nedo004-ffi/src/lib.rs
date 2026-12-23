@@ -302,3 +302,7 @@ mod independent_ffi_tests {
         );
     }
 }
+
+// Explicit opt-in structured tokenizer; independent NDSRF004 ABI unchanged.
+mod gulec_lex;
+mod gulec_morph;

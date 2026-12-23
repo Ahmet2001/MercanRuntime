@@ -19,7 +19,7 @@ mkdir -p "$LLAMA_DIR/vendor"
 cp -a "$ROOT/runtime/nedo004-ffi" "$LLAMA_DIR/vendor/nedo004-ffi"
 cp -a "$ROOT/runtime/NedoTokenizer" "$LLAMA_DIR/vendor/NedoTokenizer"
 
-cargo build --release --manifest-path "$LLAMA_DIR/vendor/nedo004-ffi/Cargo.toml"
+cargo build --locked --release --manifest-path "$LLAMA_DIR/vendor/nedo004-ffi/Cargo.toml"
 
 git -C "$LLAMA_DIR" apply "$ROOT/runtime/nedolm/nedolm-llama.patch"
 cp "$ROOT/runtime/nedolm/nedolm.cpp" "$LLAMA_DIR/src/models/nedolm.cpp"
