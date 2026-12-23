@@ -20,6 +20,15 @@
 #include <string>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -30,10 +39,142 @@ static void die(const std::string & message) {
     std::exit(1);
 }
 
-static std::string cache_root() {
-    if (const char * p = std::getenv("MERCAN_CACHE")) return p;
-    if (const char * p = std::getenv("XDG_CACHE_HOME")) return (fs::path(p) / "mercan").string();
-    if (const char * p = std::getenv("HOME")) return (fs::path(p) / ".cache" / "mercan").string();
+#ifdef _WIN32
+static std::string utf8(const wchar_t * s) {
+    if (!s || !*s) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 0) die("invalid Unicode argument");
+    std::string result(static_cast<size_t>(n), '\0');
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s, -1, result.data(), n, nullptr, nullptr))
+        die("Unicode argument conversion failed");
+    result.pop_back();
+    return result;
+}
+static std::wstring wide(const std::string & s) {
+    if (s.empty()) return {};
+    const int n=MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,s.c_str(),-1,nullptr,0);
+    if(n<=0) die("invalid UTF-8 path");
+    std::wstring result(static_cast<size_t>(n),L'\0');
+    if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.c_str(),-1,result.data(),n))
+        die("UTF-8 path conversion failed");
+    result.pop_back();
+    return result;
+}
+static std::string env_utf8(const char * name) {
+    return utf8(_wgetenv(wide(name).c_str()));
+}
+struct win_handle {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    win_handle() = default;
+    explicit win_handle(HANDLE x):h(x){}
+    win_handle(const win_handle&)=delete;
+    win_handle& operator=(const win_handle&)=delete;
+    ~win_handle(){close();}
+    bool valid() const {return h!=nullptr && h!=INVALID_HANDLE_VALUE;}
+    void close(){if(valid())CloseHandle(h);h=INVALID_HANDLE_VALUE;}
+};
+static std::wstring curl_path() {
+    wchar_t dir[MAX_PATH+1]{};
+    const UINT n=GetSystemDirectoryW(dir,MAX_PATH+1);
+    if(!n || n>MAX_PATH) die("cannot locate Windows system directory");
+    return std::wstring(dir,n)+L"\\curl.exe";
+}
+// No shell expansion. Quote arguments according to the Windows CRT parser.
+static std::wstring win_arg(const std::wstring & s) {
+    std::wstring out=L"\"";size_t backslashes=0;
+    for(auto c:s){
+        if(c==L'\\'){++backslashes;continue;}
+        if(c==L'"'){out.append(backslashes*2+1,L'\\');out+=c;}
+        else {out.append(backslashes,L'\\');out+=c;}
+        backslashes=0;
+    }
+    out.append(backslashes*2,L'\\');out+=L'"';return out;
+}
+static std::wstring curl_command(const std::wstring& exe,const std::vector<std::wstring>& args){
+    std::wstring result=win_arg(exe);
+    for(const auto& arg:args)result+=L" "+win_arg(arg);
+    return result;
+}
+// Restrict inherited handles to the three intended streams (not other open
+// model files or process handles). Credentials are piped, never in argv.
+static bool start_curl(const std::vector<std::wstring>& args,HANDLE input,HANDLE output,HANDLE errors,PROCESS_INFORMATION& pi){
+    const auto exe=curl_path();auto command=curl_command(exe,args);
+    SIZE_T size=0;InitializeProcThreadAttributeList(nullptr,1,0,&size);
+    if(!size)return false;
+    std::vector<unsigned char> storage(size);
+    auto attrs=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if(!InitializeProcThreadAttributeList(attrs,1,0,&size))return false;
+    HANDLE handles[]={input,output,errors};
+    const bool updated=UpdateProcThreadAttribute(attrs,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,handles,sizeof(handles),nullptr,nullptr)!=FALSE;
+    STARTUPINFOEXW startup{};startup.StartupInfo.cb=sizeof(startup);
+    startup.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput=input;startup.StartupInfo.hStdOutput=output;startup.StartupInfo.hStdError=errors;startup.lpAttributeList=attrs;
+    const bool ok=updated&&CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,
+       EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,nullptr,&startup.StartupInfo,&pi)!=FALSE;
+    DeleteProcThreadAttributeList(attrs);return ok;
+}
+static bool inheritable_stderr(win_handle& h, SECURITY_ATTRIBUTES& sa){
+    auto source=GetStdHandle(STD_ERROR_HANDLE);
+    if(source&&source!=INVALID_HANDLE_VALUE&&DuplicateHandle(GetCurrentProcess(),source,GetCurrentProcess(),&h.h,0,TRUE,DUPLICATE_SAME_ACCESS))return true;
+    h.h=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);return h.valid();
+}
+static int download_windows(const std::string& url,const fs::path& tmp,const std::string& token){
+    SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+    win_handle read_end,write_end,errors;
+    if(!CreatePipe(&read_end.h,&write_end.h,&sa,0)||
+       !SetHandleInformation(write_end.h,HANDLE_FLAG_INHERIT,0)||!inheritable_stderr(errors,sa))return -1;
+    win_handle output(CreateFileW(tmp.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr));
+    if(!output.valid())return -1;
+    std::vector<std::wstring> args={L"-q",L"-fL",L"--retry",L"3",L"--connect-timeout",L"20",L"--output",L"-"};
+    if(!token.empty()){args.push_back(L"--config");args.push_back(L"-");}
+    args.push_back(wide(url));PROCESS_INFORMATION pi{};
+    if(!start_curl(args,read_end.h,output.h,errors.h,pi))return -1;
+    win_handle process(pi.hProcess),thread(pi.hThread);read_end.close();
+    bool ok=true;
+    if(!token.empty()){
+        const std::string config="header = \"Authorization: Bearer "+token+"\"\n";
+        DWORD written=0;ok=WriteFile(write_end.h,config.data(),static_cast<DWORD>(config.size()),&written,nullptr)&&written==config.size();
+    }
+    write_end.close();output.close();
+    DWORD status=1;
+    if(WaitForSingleObject(process.h,INFINITE)!=WAIT_OBJECT_0||!GetExitCodeProcess(process.h,&status))return -1;
+    return ok&&status==0?0:-1;
+}
+// Legacy web search uses the same shell-free launcher on Windows.
+static std::string http_get_windows(const std::string& url){
+    SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+    win_handle read_end,write_end;
+    win_handle input(CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+    win_handle errors(CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+    if(!input.valid()||!errors.valid()||!CreatePipe(&read_end.h,&write_end.h,&sa,0)||
+       !SetHandleInformation(read_end.h,HANDLE_FLAG_INHERIT,0))return {};
+    PROCESS_INFORMATION pi{};
+    if(!start_curl({L"-q",L"-sL",L"--max-time",L"15",L"-A",L"Mozilla/5.0",L"--",wide(url)},input.h,write_end.h,errors.h,pi))return {};
+    win_handle process(pi.hProcess),thread(pi.hThread);write_end.close();
+    std::string out;char buf[4096];DWORD n=0;constexpr size_t cap=2*1024*1024;
+    while(out.size()<cap&&ReadFile(read_end.h,buf,sizeof(buf),&n,nullptr)&&n)
+        out.append(buf,std::min<size_t>(n,cap-out.size()));
+    read_end.close();WaitForSingleObject(process.h,INFINITE);return out;
+}
+#else
+static std::string env_utf8(const char *name){const char*p=std::getenv(name);return p?p:"";}
+#endif
+
+static fs::path home_directory(){
+#ifdef _WIN32
+    const auto profile=env_utf8("USERPROFILE");
+    if(!profile.empty())return fs::u8path(profile);
+#endif
+    const auto home=env_utf8("HOME");
+    return home.empty()?fs::path{}:fs::u8path(home);
+}
+static fs::path cache_root() {
+    const auto cache=env_utf8("MERCAN_CACHE");
+    if(!cache.empty())return fs::u8path(cache);
+    const auto xdg=env_utf8("XDG_CACHE_HOME");
+    if(!xdg.empty())return fs::u8path(xdg)/"mercan";
+    const auto home=home_directory();
+    if(!home.empty())return home/".cache"/"mercan";
     return ".mercan-cache";
 }
 
@@ -57,10 +198,10 @@ static std::string hf_token() {
     if (const char * disabled = std::getenv("HF_HUB_DISABLE_IMPLICIT_TOKEN");
         disabled && std::string(disabled) == "1") return {};
     fs::path path;
-    if (const char * p = std::getenv("HF_TOKEN_PATH"); p && *p) path = p;
-    else if (const char * p = std::getenv("HF_HOME"); p && *p) path = fs::path(p) / "token";
-    else if (const char * p = std::getenv("XDG_CACHE_HOME"); p && *p) path = fs::path(p) / "huggingface/token";
-    else if (const char * p = std::getenv("HOME"); p && *p) path = fs::path(p) / ".cache/huggingface/token";
+    if (const auto p=env_utf8("HF_TOKEN_PATH"); !p.empty()) path=fs::u8path(p);
+    else if (const auto p=env_utf8("HF_HOME"); !p.empty()) path=fs::u8path(p)/"token";
+    else if (const auto p=env_utf8("XDG_CACHE_HOME"); !p.empty()) path=fs::u8path(p)/"huggingface/token";
+    else if (const auto home=home_directory(); !home.empty()) path=home/".cache/huggingface/token";
     if (path.empty()) return {};
     std::ifstream in(path);
     std::string token;
@@ -74,11 +215,7 @@ static int hf_download(const std::string & url, const fs::path & tmp) {
                (c >= '0' && c <= '9') || c == '_' || c == '-';
     })) die("invalid Hugging Face token; use hf auth login or HF_TOKEN");
 #ifdef _WIN32
-    // Windows direct builds still use their original public download path.
-    // Structured mmap decoder is POSIX-only; use WSL for authenticated vMTP.
-    if (!token.empty()) die("authenticated download requires Linux/WSL or hf download");
-    const std::string cmd = "curl.exe -q -fL --retry 3 --connect-timeout 20 -o \"" + tmp.string() + "\" \"" + url + "\"";
-    return std::system(cmd.c_str());
+    return download_windows(url,tmp,token);
 #else
     const std::string cmd = "curl -q -fL --retry 3 --connect-timeout 20 -o " +
         shell_quote(tmp.string()) + " " + shell_quote(url);
@@ -122,7 +259,7 @@ static hf_spec parse_hf_spec(const std::string & input) {
 static fs::path pull_hf(const hf_spec & spec, bool force = false) {
     fs::path dst = fs::path(cache_root()) / "huggingface" / spec.repo / spec.filename;
     if (!force && fs::exists(dst) && fs::file_size(dst) > 0) {
-        std::cout << "Using cached model: " << dst << "\n";
+        std::cout << "Using cached model: " << dst.u8string() << "\n";
         return dst;
     }
 
@@ -148,13 +285,17 @@ static fs::path pull_hf(const hf_spec & spec, bool force = false) {
     }
     if (ec) die("could not move downloaded model into cache: " + ec.message());
 
-    std::cout << "Saved: " << dst << "\n";
+    std::cout << "Saved: " << dst.u8string() << "\n";
     return dst;
 }
 
 static fs::path resolve_model(const std::string & input) {
-    fs::path p(input);
+    fs::path p=fs::u8path(input);
     if (fs::exists(p)) return fs::absolute(p);
+    if (p.is_absolute() || p.extension()==".mercan") {
+        // owner/repo:file.mercan is a remote reference, not a local path.
+        if (input.find(':')==std::string::npos || p.is_absolute()) die("local model file not found: "+input);
+    }
     return pull_hf(parse_hf_spec(input));
 }
 
@@ -191,10 +332,9 @@ static std::string url_encode(const std::string & s) {
 // GET via curl, captured through a pipe. Bounded to avoid unbounded memory use on huge pages.
 static std::string http_get(const std::string & url) {
 #ifdef _WIN32
-    const std::string cmd = "curl.exe -s -L --max-time 15 -A \"Mozilla/5.0\" \"" + url + "\" 2>nul";
+    return http_get_windows(url);
 #else
     const std::string cmd = "curl -s -L --max-time 15 -A 'Mozilla/5.0' " + shell_quote(url) + " 2>/dev/null";
-#endif
     std::string out;
     FILE * pipe = popen(cmd.c_str(), "r");
     if (!pipe) return out;
@@ -206,6 +346,7 @@ static std::string http_get(const std::string & url) {
     }
     pclose(pipe);
     return out;
+#endif
 }
 
 static void replace_all(std::string & s, const std::string & from, const std::string & to) {
@@ -538,7 +679,7 @@ static int run_program_model(const fs::path & path, const run_options & opt) {
     if (opt.max_tokens <= 0 || opt.max_tokens > 4096 || opt.top_k <= 0 ||
         !std::isfinite(opt.temperature) || opt.temperature < 0)
         die("invalid program generation settings");
-    const auto model_path = path.string();
+    const auto model_path = path.u8string();
     const char * preview = opt.preview_tokenizer.empty() ? nullptr : opt.preview_tokenizer.c_str();
     uint64_t seed = opt.use_seed ? opt.seed : std::random_device{}();
     std::unique_ptr<mercan_program_session, decltype(&mercan_program_free)> session(
@@ -736,8 +877,8 @@ static int command_run(int argc, char ** argv) {
     if (opt.device == "cuda" && !mercan_cuda_available_v1())
         die("CUDA requested but unavailable in this runtime. Check 'mercan devices', the CUDA build and NVIDIA driver.");
     fs::path model_path = resolve_model(opt.model);
-    std::cout << "Loading " << model_path << "...\n";
-    const int program = mercan_program_probe(model_path.string().c_str());
+    std::cout << "Loading " << model_path.u8string() << "...\n";
+    const int program = mercan_program_probe(model_path.u8string().c_str());
     if (program < 0) die(std::string("model metadata: ") + mercan_program_last_error());
     if (program == 1) {
         const int rc = run_program_model(model_path, opt);
@@ -755,7 +896,7 @@ static int command_run(int argc, char ** argv) {
     if (opt.device == "cuda" && !mercan_cuda_available_v1())
         die("CUDA requested but unavailable in this runtime. Check 'mercan devices', the CUDA build and NVIDIA driver.");
     mp.n_gpu_layers = opt.gpu_layers;
-    mercan_model * model = mercan_model_load_device_v1(model_path.string().c_str(), mp, opt.device.c_str());
+    mercan_model * model = mercan_model_load_device_v1(model_path.u8string().c_str(), mp, opt.device.c_str());
     if (!model) die(std::string("model load failed: ") + mercan_last_error());
     std::cout << "Backend: " << mercan_model_device_v1(model) << "\n";
 
@@ -903,7 +1044,7 @@ static int command_tokenizer(int argc, char ** argv) {
     return 0;
 }
 
-int main(int argc, char ** argv) {
+static int mercan_main(int argc, char ** argv) {
     if (argc < 2) { print_help(); return 0; }
     const std::string cmd = argv[1];
     load_plugins_from_env(); // MERCAN_PLUGINS
@@ -934,10 +1075,24 @@ int main(int argc, char ** argv) {
     if (cmd == "pull") {
         if (argc < 3) die("missing Hugging Face repository");
         const auto p = pull_hf(parse_hf_spec(argv[2]), argc > 3 && std::string(argv[3]) == "--force");
-        std::cout << p << "\n";
+        std::cout << p.u8string() << "\n";
         return 0;
     }
     if (cmd == "run") return command_run(argc, argv);
     die("unknown command: " + cmd);
     return 1;
 }
+
+#ifdef _WIN32
+int wmain(int argc,wchar_t** argv){
+    SetConsoleOutputCP(CP_UTF8);SetConsoleCP(CP_UTF8);
+    std::vector<std::string> args;args.reserve(argc);
+    for(int i=0;i<argc;++i)args.push_back(utf8(argv[i]));
+    std::vector<char*> pointers;pointers.reserve(args.size()+1);
+    for(auto& arg:args)pointers.push_back(arg.data());
+    pointers.push_back(nullptr);
+    return mercan_main(argc,pointers.data());
+}
+#else
+int main(int argc,char** argv){return mercan_main(argc,argv);}
+#endif

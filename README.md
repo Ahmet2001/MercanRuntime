@@ -63,6 +63,18 @@ mercan run MercanAI/Mercan-0.8B-SFT
 
 ## Installation
 
+### Windows x86_64 (native CPU preview)
+
+The Windows CLI package is produced by the [Windows workflow](https://github.com/Ahmet2001/MercanRuntime/actions/workflows/mercan-windows.yml). No WSL, Python or Java is needed for local inference. Extract the ZIP, then in PowerShell:
+
+```powershell
+.\bin\mercan.exe --version
+# Authenticate using HF_TOKEN or a cached hf auth login for a private model.
+.\bin\mercan.exe run MercanAI/Gulec-291M-1B-Base --gulec-preview --device cpu -p "Türkiye'nin başkenti" -n 32
+```
+
+Güleç uses Win32 read-only memory mapping and the same FP32 CPU program backend. The native 0.17 tokenizer remains an explicit research preview; exact 0.21 parity and vMTP GPU offload are not supported. Windows build/test artifacts are not a published release until explicitly released.
+
 ### Linux x86_64 (prebuilt)
 
 ```bash

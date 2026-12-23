@@ -15,7 +15,15 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -41,7 +49,26 @@ struct Mapping {
         uint32_t endian=1;
         require(*reinterpret_cast<unsigned char*>(&endian)==1&&sizeof(float)==4&&std::numeric_limits<float>::is_iec559,"little endian IEEE FP32 required");
 #if defined(_WIN32)
-        (void)path; throw std::runtime_error("vMTP mmap profile requires POSIX");
+        const int count=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,nullptr,0);
+        require(count>0,"invalid UTF-8 model path");
+        std::wstring wide(size_t(count),L'\0');
+        require(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,wide.data(),count)==count,"model path conversion failed");
+        HANDLE file=CreateFileW(wide.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("cannot open model (Win32 "+std::to_string(GetLastError())+")");
+        LARGE_INTEGER size{};
+        if(GetFileType(file)!=FILE_TYPE_DISK||!GetFileSizeEx(file,&size)||size.QuadPart<=0||
+           uint64_t(size.QuadPart)>uint64_t(4)*1024*1024*1024||
+           uint64_t(size.QuadPart)>std::numeric_limits<size_t>::max()){
+            CloseHandle(file);throw std::runtime_error("invalid model file size");
+        }
+        n=size_t(size.QuadPart);
+        HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_READONLY,0,0,nullptr);
+        const DWORD map_error=mapping?0:GetLastError();CloseHandle(file);
+        if(!mapping)throw std::runtime_error("CreateFileMappingW failed (Win32 "+std::to_string(map_error)+")");
+        void* view=MapViewOfFile(mapping,FILE_MAP_READ,0,0,0);
+        const DWORD view_error=view?0:GetLastError();CloseHandle(mapping);
+        if(!view)throw std::runtime_error("MapViewOfFile failed (Win32 "+std::to_string(view_error)+")");
+        p=static_cast<const unsigned char*>(view);
 #else
         int fd=open(path,O_RDONLY);require(fd>=0,"cannot open model");
         struct stat s{};
@@ -53,7 +80,9 @@ struct Mapping {
     }
     Mapping(const Mapping&)=delete; Mapping& operator=(const Mapping&)=delete;
     ~Mapping(){
-#if !defined(_WIN32)
+#if defined(_WIN32)
+        if(p)UnmapViewOfFile(p);
+#else
         if(p)munmap(const_cast<unsigned char*>(p),n);
 #endif
     }
