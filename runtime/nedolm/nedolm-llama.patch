@@ -17,7 +17,7 @@ index 221e14f7f..4b7344a38 100644
 +    set_target_properties(nedo004_ffi PROPERTIES IMPORTED_LOCATION "${NEDO004_FFI_LIB}")
 +    target_link_libraries(llama PRIVATE nedo004_ffi ${CMAKE_DL_LIBS})
 +    if (WIN32)
-+        target_link_libraries(llama PRIVATE ws2_32 userenv bcrypt ntdll)
++        target_link_libraries(llama PRIVATE ws2_32 userenv bcrypt ntdll synchronization)
 +    else()
 +        target_link_libraries(llama PRIVATE pthread m)
 +    endif()
