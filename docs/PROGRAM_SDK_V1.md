@@ -12,3 +12,6 @@ The standard mercan_model_load API rejects structured models with a specific dia
 
 ## Verified host regression (2026-12-23)
 TRUBA CPU job 7284369 used the real 1B-token FP32 artifact and statically linked Rust preview codec. Legacy SDK prefix checks and strict no-override rejection passed. 300/300 byte round-trips, 213/300 exact V4 mixed IDs, 48/48 historical traces (2,940 units), and a raw Turkish prompt with 12 generated programs passed. The 0.21 tokenizer parity gate has **not** passed. Apple compilation and device runtime are separate validation steps. Initial job 7284361 compiled the pinned Rust lock but had a host glibc/OpenMP link mismatch; container retest resolved it.
+
+
+Windows x64 uses CreateFileW/CreateFileMappingW/MapViewOfFile with UTF-8 model paths and the same native program ABI. Windows CLI supports HF_TOKEN and the standard cached HF login, passing credentials over a private child-process stdin pipe (not argv). See the Windows CI smoke tests. Real checkpoint parity is a separate validation from the synthetic mapping/decoder fixture.

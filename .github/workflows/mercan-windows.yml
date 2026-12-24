@@ -1,0 +1,75 @@
+name: Mercan Windows native CLI
+
+on:
+  push:
+    branches: [main, gulec-windows-native-20261223]
+    paths:
+      - 'architectures/**'
+      - 'cli/**'
+      - 'core/**'
+      - 'runtime/**'
+      - 'tests/**'
+      - 'scripts/build_windows.ps1'
+      - 'CMakeLists.txt'
+      - '.github/workflows/mercan-windows.yml'
+  pull_request:
+    paths:
+      - 'architectures/**'
+      - 'cli/**'
+      - 'core/**'
+      - 'runtime/**'
+      - 'tests/**'
+      - 'scripts/build_windows.ps1'
+      - 'CMakeLists.txt'
+      - '.github/workflows/mercan-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build, SDK tests, synthetic FP32 decode and Unicode mmap test
+        shell: pwsh
+        run: ./scripts/build_windows.ps1
+      - name: Test real private vMTP checkpoint (only if read-access token configured)
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MERCAN_CACHE: ${{ runner.temp }}/mercan-vmtp-cache
+        run: |
+          if (-not $env:HF_TOKEN) {
+            Write-Host 'REAL_CHECKPOINT_NOT_TESTED: repository HF_TOKEN is not configured'
+            exit 0
+          }
+          $exe = Resolve-Path dist/mercan-windows-x86_64/bin/mercan.exe
+          & $exe pull MercanAI/Gulec-291M-1B-Base
+          if ($LASTEXITCODE -ne 0) { throw 'Private HF pull failed' }
+          $model = Join-Path $env:MERCAN_CACHE 'huggingface/MercanAI/Gulec-291M-1B-Base/model.mercan'
+          if ((Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'db1f9824005f0b767028e185ace5f0a2f8d497fe1b79896c1ff427354e6b384d') {
+            throw 'Real model SHA256 mismatch'
+          }
+          & $exe run MercanAI/Gulec-291M-1B-Base --gulec-preview --device cpu --seed 42 -p "Türkiye'nin başkenti" -n 12
+          if ($LASTEXITCODE -ne 0) { throw 'Real checkpoint generation failed' }
+          Write-Host REAL_CHECKPOINT_WINDOWS_SMOKE_PASS
+      - name: Upload Windows native ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: mercan-windows-x86_64-cpu
+          path: |
+            dist/mercan-windows-x86_64.zip
+            dist/mercan-windows-x86_64.zip.sha256
+          if-no-files-found: error
