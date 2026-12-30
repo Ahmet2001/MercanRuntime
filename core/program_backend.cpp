@@ -31,7 +31,7 @@ struct mercan_program_session{
     const mercan_program_tokenizer_v1*t=nullptr;
     void *engine=nullptr,*codec=nullptr;
     uint32_t capacity=0;
-    bool ready=false;
+    bool ready=false,finished=false,gulec_eos=false;
     ~mercan_program_session(){if(engine)a->close(engine);if(codec)t->close(codec);}
     std::vector<mercan_program_v1> encode(const char *text,size_t n){
         need(text||!n,"missing text");need(n<=1024*1024,"prompt exceeds one MiB");
@@ -69,6 +69,8 @@ mercan_program_session *mercan_program_open(const char*path,uint32_t capacity,ui
         need(a->abi_version==1&&a->struct_size>=sizeof(*a)&&a->open&&a->close&&a->reset&&a->decode&&a->predict&&a->position,"invalid program architecture ABI");
         need(t->abi_version==1&&t->struct_size>=sizeof(*t)&&t->open&&t->close&&t->encode&&t->realize,"invalid program tokenizer ABI");
         auto s=std::make_unique<mercan_program_session>();s->a=a;s->t=t;s->capacity=capacity;
+        s->gulec_eos=mercan_metadata_string(&m.view,"general.architecture")=="gulec-vmtp" &&
+            mercan_metadata_string(&m.view,"gulec-vmtp.eos_supervision")=="first_root_compact_id_2";
         s->codec=opened(t->open(&m.view),t->last_error,"tokenizer open failed");
         s->engine=opened(a->open(path,capacity,seed),a->last_error,"program model open failed");
         return s.release();
@@ -76,9 +78,9 @@ mercan_program_session *mercan_program_open(const char*path,uint32_t capacity,ui
 }
 void mercan_program_free(mercan_program_session*s){delete s;}
 int32_t mercan_program_count(mercan_program_session*s,const char*t,size_t n){return guard<int32_t>(-1,[&]{need(s,"missing session");return int32_t(s->encode(t,n).size());});}
-int32_t mercan_program_reset(mercan_program_session*s,uint64_t seed){return guard<int32_t>(-1,[&]{need(s,"missing session");s->ready=false;checked(s->a->reset(s->engine,seed),s->a->last_error,"reset failed");return 0;});}
+int32_t mercan_program_reset(mercan_program_session*s,uint64_t seed){return guard<int32_t>(-1,[&]{need(s,"missing session");s->ready=false;s->finished=false;checked(s->a->reset(s->engine,seed),s->a->last_error,"reset failed");return 0;});}
 int32_t mercan_program_prefill(mercan_program_session*s,const char*t,size_t n,uint64_t seed){return guard<int32_t>(-1,[&]{
-    need(s,"missing session");s->ready=false;auto v=s->encode(t,n);need(v.size()<s->capacity,"prompt leaves no generation capacity");
+    need(s,"missing session");s->ready=false;s->finished=false;auto v=s->encode(t,n);need(v.size()<s->capacity,"prompt leaves no generation capacity");
     checked(s->a->reset(s->engine,seed),s->a->last_error,"reset failed");
     for(const auto&p:v)checked(s->a->decode(s->engine,&p),s->a->last_error,"prefill failed");
     s->ready=true;return int32_t(v.size());
@@ -86,9 +88,12 @@ int32_t mercan_program_prefill(mercan_program_session*s,const char*t,size_t n,ui
 uint32_t mercan_program_position(const mercan_program_session*s){return s?s->a->position(s->engine):0;}
 int32_t mercan_program_next(mercan_program_session*s,float temp,uint32_t top,char*out,int32_t cap){return guard<int32_t>(-1,[&]{
     need(s&&s->ready&&out&&cap>=16384,"session not ready or output buffer smaller than 16 KiB");
-    if(s->a->position(s->engine)>=s->capacity)return 0;
+    if(s->finished||s->a->position(s->engine)>=s->capacity)return 0;
     mercan_program_v1 predicted{},accepted{};
     checked(s->a->predict(s->engine,temp,top,&predicted),s->a->last_error,"program prediction failed");frame(predicted);
+    // The Güleç EOS singleton is terminal, not a tokenizer program.
+    // Keep terminal sticky until reset/prefill and do not mutate the KV cache.
+    if(s->gulec_eos&&predicted.count==1&&predicted.ids[0]==2){s->finished=true;return 0;}
     int32_t n=s->t->realize(s->codec,&predicted,&accepted,out,cap);
     checked(n,s->t->last_error,"program realization failed");need(n>0&&n<=cap,"invalid realization byte count");frame(accepted);
     checked(s->a->decode(s->engine,&accepted),s->a->last_error,"commit program failed");

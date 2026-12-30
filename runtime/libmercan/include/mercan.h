@@ -196,7 +196,8 @@ MERCAN_API int32_t mercan_program_count(
 MERCAN_API int32_t mercan_program_prefill(
     mercan_program_session * session, const char * text, size_t length, uint64_t seed);
 /* One full predicted, realized and committed program. Returns byte count,
- * 0 at context limit, or -1 on error. The caller buffers partial UTF-8.
+ * 0 at context limit or model-declared EOS, or -1 on error. EOS is sticky
+ * until reset/prefill and is not committed to the context. The caller buffers partial UTF-8.
  * Use a 16 KiB output buffer; never split a program into ordinary tokens.
  */
 MERCAN_API int32_t mercan_program_next(

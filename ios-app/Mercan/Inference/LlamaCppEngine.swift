@@ -153,9 +153,9 @@ actor MercanRuntimeEngine: InferenceEngine {
 }
 
 
-/// Optional research text continuation through the structured Program SDK.
+/// Raw-text Güleç decoder inference through the structured Program SDK.
 /// Native 0.17.2 morphology is not exact Zemberek 0.21.0; caller must opt in.
-/// No standard LFM token sampling, chat template, EOS or tool execution.
+/// No LFM token sampling, chat template or tool execution. EOS is model-declared.
 actor GulecProgramEngine: InferenceEngine {
     private var session: OpaquePointer?
     private var sampling = SamplingConfiguration.standard
@@ -276,7 +276,7 @@ actor GulecProgramEngine: InferenceEngine {
         isComplete = true
     }
     func clearGenerationState() async { isComplete = true; pending.removeAll() }
-    func modelInfo() -> String { "Gulec vMTP CPU / 0.17 tokenizer PREVIEW" }
+    func modelInfo() -> String { "Güleç vMTP CPU continuation / 0.17 tokenizer PREVIEW" }
     func deinitialize() async {
         if let session { mercan_program_free(session); self.session = nil }
         pending.removeAll()

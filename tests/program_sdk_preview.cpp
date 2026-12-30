@@ -63,9 +63,11 @@ int main(int argc,char**argv){try{
     int n=mercan_program_count(s,prompt.data(),prompt.size());need(n>1,mercan_program_last_error());
     need(mercan_program_prefill(s,prompt.data(),prompt.size(),42)==n,mercan_program_last_error());
     std::string generated;auto start=std::chrono::steady_clock::now();
-    for(int i=0;i<12;++i){char out[16384];int bytes=mercan_program_next(s,0,40,out,sizeof out);need(bytes>0,mercan_program_last_error());generated.append(out,size_t(bytes));}
-    need(mercan_program_position(s)==uint32_t(n+12),"KV position");
-    std::cout<<"RAW_TEXT_CPU_SMOKE prompt_units="<<n<<" generated_units=12 elapsed="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" utf8_hex="<<hex(generated)<<std::endl;
+    int unitsGenerated=0;bool stopped=false;
+    auto eos=mercan_metadata_string(&m.view,"gulec-vmtp.eos_supervision")=="first_root_compact_id_2";
+    for(int i=0;i<12;++i){char out[16384];int bytes=mercan_program_next(s,0,40,out,sizeof out);need(bytes>=0,mercan_program_last_error());if(bytes==0){need(eos,"unexpected stop on legacy model");need(mercan_program_next(s,0,40,out,sizeof out)==0,"EOS is not sticky");stopped=true;break;}generated.append(out,size_t(bytes));++unitsGenerated;}
+    need(mercan_program_position(s)==uint32_t(n+unitsGenerated),"KV position");
+    std::cout<<"RAW_TEXT_CPU_SMOKE prompt_units="<<n<<" generated_units="<<unitsGenerated<<" eos_observed="<<stopped<<" elapsed="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" utf8_hex="<<hex(generated)<<std::endl;
     need(mercan_program_reset(s,42)==0&&mercan_program_position(s)==0,"reset");
     char buf[16384];need(mercan_program_next(s,0,40,buf,sizeof buf)==-1,"predict before prefill");
     std::cout<<"PROGRAM_SDK_PREVIEW_PASS (NOT EXACT 0.21 PARITY)"<<std::endl;

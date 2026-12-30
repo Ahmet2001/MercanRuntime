@@ -1,0 +1,27 @@
+name: Güleç iOS integration validation
+on:
+  push:
+    branches: [gulec-ios-lfm-eos-20261230]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-only:
+    if: github.ref == 'refs/heads/gulec-ios-lfm-eos-20261230'
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - run: |
+          chmod +x ios-app/scripts/*.sh
+          ios-app/scripts/prepare-frameworks.sh
+          ios-app/scripts/build-unsigned.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gulec-iOS-validation-unsigned-IPA
+          path: build/ios/Mercan-iOS-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

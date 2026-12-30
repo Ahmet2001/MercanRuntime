@@ -76,6 +76,7 @@ struct Container {
     std::map<std::string,Tensor> tensors;
     std::map<std::string,std::string> strings;
     std::map<std::string,uint64_t> ints;
+    bool eos_enabled=false;
     explicit Container(const char *path):map(path){
         Reader r{map};require(!std::memcmp(r.take(4),"GGUF",4),"bad GGUF magic");
         require(r.get<uint32_t>()==3,"expected GGUF v3");
@@ -94,6 +95,9 @@ struct Container {
         require(strings["mercan.format"]=="mercan"&&ints["mercan.format_version"]==1&&ints["mercan.runtime_abi"]==1,"unsupported Mercan ABI");
         require(strings["general.architecture"]=="gulec-vmtp"&&strings["mercan.model_family"]=="gulec-vmtp","not Gulec vMTP");
         require(strings["gulec-vmtp.profile"]=="experimental.cpu.pretokenized.fp32.v1","unsupported vMTP profile");
+        const auto eos=strings["gulec-vmtp.eos_supervision"];
+        require(eos.empty()||eos=="none"||eos=="first_root_compact_id_2","unsupported vMTP EOS contract");
+        eos_enabled=(eos=="first_root_compact_id_2");
         require(strings["mercan.tokenizer.type"]=="gulec_mixed_root_control_v4"&&strings["mercan.tokenizer.surface_vocab_sha256"]=="72412d981dac65a29d1767bc98821fc2bcffc2de53c534e7c719598515bfb600"&&strings["mercan.tokenizer.morph_contract_sha256"]=="46a3d84314a0db66c37b848ea3318f63b7608b31e51b681e9da58726b26cd2a1","unsupported tokenizer identity");
         require(ints["general.alignment"]==32&&ints["gulec-vmtp.embedding_length"]==D&&ints["gulec-vmtp.block_count"]==L&&ints["gulec-vmtp.attention.head_count"]==H&&ints["gulec-vmtp.feed_forward_length"]==FF&&ints["gulec-vmtp.context_length"]==MAXCTX&&ints["gulec-vmtp.lexical_vocab"]==LEX&&ints["gulec-vmtp.morph_vocab"]==MORPH,"unsupported model geometry");
         for(uint64_t j=0;j<nt;++j){
@@ -206,6 +210,7 @@ struct Model {
         for(size_t i=0;i<512*D;++i)require(signs[i]==1||signs[i]==-1,"invalid sign mask");
         map=c.i("old_to_new",LEX);flags=c.i("space_flags",LEX);bare=c.i("bare",compact);spaced=c.i("spaced",compact);
         for(size_t i=0;i<LEX;++i)require(map[i]>=0&&size_t(map[i])<compact&&(flags[i]==0||flags[i]==1),"invalid lexical mapping");
+        if(c.eos_enabled)require(map[2]==2,"EOS raw/compact mapping mismatch");
         for(size_t i=0;i<compact;++i){require(bare[i]>=-1&&bare[i]<int(LEX)&&spaced[i]>=-1&&spaced[i]<int(LEX),"invalid inverse mapping");if(i>=3)require(bare[i]>=3||spaced[i]>=3,"missing lexical mapping");}
         down=mat(c,"decoder.root_conditioner.down.weight",128,D);up=mat(c,"decoder.root_conditioner.up.weight",D,128);
         rc=mat(c,"decoder.rc.linear.weight",0,D);mc=mat(c,"decoder.mc.linear.weight",0,D);
@@ -295,7 +300,11 @@ struct Context {
     mercan_gulec_vmtp_unit predict(float temp,uint32_t top){
         require(pos>0&&hidden.size()==D,"decode a unit before prediction");
         require(std::isfinite(temp)&&temp>=0.f&&top>0,"invalid sampling parameters");
-        Matrix tied{m->lex.p+3*D,m->compact-3,D};size_t root=pick(linear(hidden,tied),temp,top)+3;
+        const size_t start=m->c.eos_enabled?2:3;
+        Matrix tied{m->lex.p+start*D,m->compact-start,D};size_t root=pick(linear(hidden,tied),temp,top)+start;
+        // EOS is supervised by the first-root head only; no other factor is sampled.
+        // Return a control singleton, never a valid text unit for KV insertion.
+        if(m->c.eos_enabled&&root==2){mercan_gulec_vmtp_unit eos{};eos.root_count=1;eos.roots[0]=2;return eos;}
         bool sp=linear(hidden,m->sw,m->sb)[0]>0.f&&m->spaced[root]>=0;
         int first=sp?m->spaced[root]:m->bare[root];require(first>=0&&first<int(LEX),"invalid first-root mapping");
         F e(m->lex.p+root*D,m->lex.p+(root+1)*D);F z=linear(rms(e,nullptr,1e-6f),m->down);

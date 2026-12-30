@@ -98,10 +98,10 @@ struct ManageModelsView: View {
                     }
                 }
 
-                Section("Gulec research preview") {
-                    Toggle("Enable experimental Gulec tokenizer", isOn: $llamaState.enableGulecPreview)
+                Section("Güleç decoder") {
+                    Toggle("Enable Güleç text continuation", isOn: $llamaState.enableGulecPreview)
                         .disabled(llamaState.usingGulecPreview || llamaState.isGenerating || llamaState.isLoadingModel || llamaState.isBenchmarking)
-                    Text("Opt-in only. Uses native 0.17 morphology, not the checkpoint's exact Zemberek 0.21 (previous mixed-ID parity 213/300). Raw base-model continuation, no chat training, reasoning, web tools or document grounding. CPU only, max 1024 program positions and 128 generated units. Temperature and top-k only. Switch to another model before disabling.")
+                    Text("Import a compatible Güleç .mercan model below, then enable this option to use it in the conversation screen. Native 0.17 morphology is a preview, not exact Zemberek 0.21 (previous mixed-ID parity 213/300). Raw base-model continuation, not instruction-tuned chat. EOS-enabled models stop automatically. CPU only; max 1024 program positions and 128 generated units. Temperature and top-k only. Switch models before disabling.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
