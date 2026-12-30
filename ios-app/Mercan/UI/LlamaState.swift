@@ -679,7 +679,9 @@ class LlamaState: ObservableObject {
         inferenceEngine = engine
         usingGulecPreview = structured
         do {
-            try await engine.initialize(modelPath: modelURL.path(), contextSize: contextSize) { [weak self] progress in
+            // Model loaders receive filesystem paths, not URL-encoded paths.
+            // Preserve literal spaces, percent signs and Unicode in imported file names.
+            try await engine.initialize(modelPath: modelURL.path(percentEncoded: false), contextSize: contextSize) { [weak self] progress in
                 Task { @MainActor in
                     self?.modelLoadProgress = Double(progress)
                 }
