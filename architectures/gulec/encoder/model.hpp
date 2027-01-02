@@ -17,7 +17,7 @@ using at::Tensor;
 using Map=std::unordered_map<std::string,Tensor>;
 using Clock=std::chrono::steady_clock;
 extern "C" void gulec_cst(const float*,const float*,const float*,const float*,const int8_t*,const int64_t*,const int64_t*,const int64_t*,const int64_t*,float*,int,cudaStream_t);
-static void sync(){auto e=cudaDeviceSynchronize();TORCH_CHECK(e==cudaSuccess,cudaGetErrorString(e));}
+static void gpu_sync(){auto e=cudaDeviceSynchronize();TORCH_CHECK(e==cudaSuccess,cudaGetErrorString(e));}
 static Map load(const std::string& p) {
     auto mod=torch::jit::load(p,c10::Device(c10::kCPU));
     Map out;
