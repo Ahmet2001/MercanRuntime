@@ -1,6 +1,6 @@
 # Experimental Güleç encoder runtime
 
-The historical native C++/CUDA encoder benchmark was validated on a single NVIDIA H200 (job 1720915, 2026-12-20). The experimental encoder SDK now shares its CUDA model implementation and adds a dedicated C ABI and data-only .mercan loader. The new SDK still requires real-checkpoint parity verification and is not the legacy pooled text embedding ABI. Python is used for export and validation, not neural inference.
+The historical native C++/CUDA encoder benchmark was validated on a single NVIDIA H200 (job 1720915, 2026-12-20). The experimental encoder SDK now shares its CUDA model implementation and adds a dedicated C ABI and data-only .mercan loader. The new SDK passed real-checkpoint parity on H200 in job 1751780; it is not the legacy pooled text embedding ABI. Python is used for export and validation, not neural inference.
 
 ## Model and backend
 
@@ -72,3 +72,19 @@ Mercan builds. It does not accept raw strings, substitute the decoder's native
 later FMRD/embedding fine-tuned checkpoints. Those need separately verified
 tensor/pooling/codec contracts. The historical speed numbers above are from
 the original benchmark, not measurements of this API.
+
+## Verified SDK run (2027-01-02)
+
+- TRUBA job 1751780, H200, source commit 827c0e95158ebb84ad4d96bf5b903d7e883b9033, COMPLETED in 148 seconds.
+- Shared core synthetic tests and native CUDA build passed.
+- Data-only .mercan export and C ABI load/embed passed 54/54 historical reference groups.
+- Worst per-document relative L2 embedding error: 0.0006559611647389829.
+- Rejected malformed root counts and undersized output buffers. Original paired benchmark also passed.
+- Model SHA-256: 0df1b9a2830aaf6dc1aee8978d47d24b78d2d2441b8bceb6bd7be2f57d482999.
+- Shared library SHA-256: cddef051c90a2aa769cdf7672cae04db79755e193bad638697d59ad477ffd9ae.
+- First run 1751736 failed at compile because a global sync() name conflicted with POSIX unistd.h; fixed in 827c0e9.
+
+These are pretokenized reference fixtures for the historical profile. No raw-text
+codec parity, latest encoder profile, CPU/Metal or production packaging claim
+is made. The generated artifacts are retained in the private research workspace;
+they have not been published.
