@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-// Experimental CUDA encoder C ABI, separate from libmercan's legacy flat-token
+// Experimental CPU/CUDA encoder C ABI, separate from libmercan's legacy flat-token
 // embedding API. IDs must come from the exact pinned V4 tokenizer. Morph IDs
 // here are wire IDs [0,336], not encoder table indices [1,337].
 typedef struct mercan_gulec_encoder mercan_gulec_encoder;
@@ -22,9 +22,10 @@ typedef struct mercan_gulec_encoder_unit_v1 {
 
 GULEC_ENC_API uint32_t mercan_gulec_encoder_api_version(void);
 GULEC_ENC_API const char* mercan_gulec_encoder_last_error(void);
-// Load non-executable .mercan FP32/I32 weights onto an explicitly selected GPU.
+// Load non-executable .mercan FP32/I32 weights. CUDA library: GPU index >=0.
+// Standalone CPU library: device index -1 (FP32). No automatic fallback.
 // The returned model owns weights; callers serialize destruction with inference.
-GULEC_ENC_API mercan_gulec_encoder* mercan_gulec_encoder_load_v1(const char* path, int32_t cuda_device);
+GULEC_ENC_API mercan_gulec_encoder* mercan_gulec_encoder_load_v1(const char* path, int32_t device_index);
 GULEC_ENC_API void mercan_gulec_encoder_free_v1(mercan_gulec_encoder*);
 GULEC_ENC_API uint32_t mercan_gulec_encoder_size_v1(const mercan_gulec_encoder*);
 // offsets has document_count+1 entries, starts at zero, ends at unit_count.
