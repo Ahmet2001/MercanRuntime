@@ -1,11 +1,13 @@
 #include "mercan_arch.h"
+#include "core/contracts.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 namespace {
-constexpr int32_t LEX=32000,START=32337,END=32338;
+static_assert(MERCAN_PROGRAM_MAX_IDS >= gulec::V4::max_frame, "program ABI capacity");
+static_assert(MERCAN_GULEC_VMTP_MAX_SLOTS == gulec::V4::max_slots, "unit ABI capacity");
 thread_local std::string error;
 void need(bool b,const char*m){if(!b)throw std::runtime_error(m);}
 template<class T,class F>T guard(T f,F fn){error.clear();try{return fn();}catch(const std::exception&e){error=e.what();return f;}catch(...){error="unknown Gulec program error";return f;}}
@@ -17,21 +19,23 @@ int validate(const mercan_metadata_v1*m,char*e,size_t cap){
     if(e&&cap)std::snprintf(e,cap,"unsupported Gulec program profile");return -1;
 }
 mercan_gulec_vmtp_unit parse(const mercan_program_v1&p){
-    need(p.count>0&&p.count<=MERCAN_PROGRAM_MAX_IDS,"bad Gulec frame");
-    mercan_gulec_vmtp_unit u{};auto a=p.ids;size_t i=0,n=p.count;
-    if(n==1){need(a[0]==1||(a[0]>=3&&a[0]<LEX),"invalid singleton");u.root_count=1;u.roots[0]=a[0];return u;}
-    need(a[i++]==START,"missing frame start");
-    while(i<n&&a[i]>=3&&a[i]<LEX){need(u.root_count<64,"too many roots");u.roots[u.root_count++]=a[i++];}
-    while(i<n&&a[i]>=LEX&&a[i]<START){need(u.root_count+u.morph_count<64,"too many morphs");u.morphs[u.morph_count++]=a[i++]-LEX;}
-    need(u.root_count>0&&u.root_count+u.morph_count>1&&i+1==n&&a[i]==END,"invalid Gulec program");return u;
+    auto z=gulec::parse_frame(p.ids,p.count,true);
+    mercan_gulec_vmtp_unit u{};
+    u.root_count=static_cast<uint32_t>(z.root_count);
+    u.morph_count=static_cast<uint32_t>(z.morph_count);
+    std::copy_n(z.roots.begin(),z.root_count,u.roots);
+    std::copy_n(z.morphs.begin(),z.morph_count,u.morphs);
+    return u;
 }
 mercan_program_v1 flatten(const mercan_gulec_vmtp_unit&u){
-    mercan_program_v1 p{};need(u.root_count>0&&u.root_count+u.morph_count<=64,"invalid slot count");
-    if(u.root_count==1&&!u.morph_count){p.count=1;p.ids[0]=u.roots[0];return p;}
-    p.ids[p.count++]=START;
-    for(size_t i=0;i<u.root_count;++i)p.ids[p.count++]=u.roots[i];
-    for(size_t i=0;i<u.morph_count;++i)p.ids[p.count++]=LEX+u.morphs[i];
-    p.ids[p.count++]=END;return p;
+    need(u.root_count>0&&u.root_count<=gulec::V4::max_slots&&u.morph_count<=gulec::V4::max_slots-u.root_count,"invalid slot count");
+    gulec::Unit z;
+    z.root_count=u.root_count; z.morph_count=u.morph_count;
+    std::copy_n(u.roots,u.root_count,z.roots.begin());
+    std::copy_n(u.morphs,u.morph_count,z.morphs.begin());
+    mercan_program_v1 p{};
+    p.count=static_cast<uint32_t>(gulec::write_frame(z,p.ids,MERCAN_PROGRAM_MAX_IDS));
+    return p;
 }
 void*open(const char*p,uint32_t n,uint64_t seed){error.clear();auto m=mercan_gulec_vmtp_load(p);if(!m)return nullptr;auto c=mercan_gulec_vmtp_context_create(m,n,seed);mercan_gulec_vmtp_free(m);return c;}
 void close(void*p){mercan_gulec_vmtp_context_free(static_cast<mercan_gulec_vmtp_context*>(p));}

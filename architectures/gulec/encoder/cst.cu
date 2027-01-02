@@ -1,4 +1,5 @@
 #include <cuda_runtime.h>
+#include "../core/cst.hpp"
 #include <cuda_bf16.h>
 #include <stdint.h>
 __device__ float sum512(float x, float* sm) {
@@ -16,7 +17,7 @@ __global__ void cst(const float* w,const float* m,const float* rn,const float* o
     a=mo[i];b=mo[i+1];
     if(b>a) {
         float z=0;
-        for(int64_t j=a;j<b;j++)z+=m[mi[j]*512+d]*(1.f+float(j-a)/16.f);
+        for(int64_t j=a;j<b;j++)z+=m[mi[j]*512+d]*gulec::position_weight(static_cast<std::size_t>(j-a));
         z*=rsqrtf(float(b-a));
         float u=r+__bfloat162float(__float2bfloat16_rn(z));
         r=u*rsqrtf(sum512(u*u,sm)/512.f+1.1920928955078125e-7f)*on[d];
