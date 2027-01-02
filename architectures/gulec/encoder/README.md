@@ -88,3 +88,6 @@ These are pretokenized reference fixtures for the historical profile. No raw-tex
 codec parity, latest encoder profile, CPU/Metal or production packaging claim
 is made. The generated artifacts are retained in the private research workspace;
 they have not been published.
+
+## Exact codec service route (experimental, integration test pending)
+The existing Zemberek 0.21 local service now exposes ENCODER_MANIFEST and ENCODER_ENC. The latter preserves the original codec's byte round-trip and applies the historical encoder alignment policy: split a surface program at internal lexical IDs with a unique space-prefixed/bare pair. Morphological programs with internal paired-space IDs are rejected. This is separate from decoder ENC and does not factor or remap the original lexical IDs. See codec/encoder_units.py. EthosoftLib consumes this explicitly selected trusted service; the native C ABI remains pretokenized and independent of Python/Java. TRUBA job 1751830 tests the raw-text route and both SDKs against the reference fixture. No raw-text parity claim is made before its result.
