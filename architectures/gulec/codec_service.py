@@ -2,9 +2,11 @@
 """Lossless V4 tokenizer and strict persistent Zemberek morphology realization over local UDS.
 Transport: ENC <hex> -> OK <ids>; DEC <ids> -> OK <hex>/INVALID; COUNT <hex> -> OK <n>.
 """
-import argparse,base64,collections,os,socket,subprocess,traceback
+import argparse,base64,collections,json,os,socket,subprocess,traceback
 from pathlib import Path
 from codec.mixed_tokenizer_v4 import MixedTokenizerV4
+from codec.mixed_tokenizer import Unit
+from codec.encoder_units import POLICY, paired_space_ids, normalize_encoder_units
 
 class Realizer:
     def __init__(self,root,morph,classes):
@@ -12,6 +14,7 @@ class Realizer:
         r=self.tok.realizer
         self.proc=subprocess.Popen([r.java,"-Dfile.encoding=UTF-8","-Xmx6g","-cp",r.classpath,"MixedWordRealizer"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf8",bufsize=1)
         self.cache=collections.OrderedDict();self.seq=0
+        self.encoder_spaces=None
     def close(self):
         if self.proc.poll() is None:
             self.proc.stdin.close()
@@ -45,8 +48,18 @@ class Realizer:
         # The original prompt must round trip exactly.
         if self.tok.decode(ids)!=raw:raise RuntimeError("prompt round-trip failed")
         return ids
+    def encode_encoder(self,raw):
+        if self.encoder_spaces is None:
+            self.encoder_spaces=paired_space_ids([self.tok.lex.decode_ids([i]) if i>=3 else b"" for i in range(32000)])
+        original=self.tok.parse(self.encode(raw))
+        units=normalize_encoder_units([(u.root,u.morph) for u in original],self.encoder_spaces)
+        ids=self.tok.flatten(tuple(Unit(r,m) for r,m in units))
+        if self.tok.decode(ids)!=raw:raise RuntimeError("encoder normalization round-trip failed")
+        return ids
     def request(self,line):
         op,_,value=line.partition(" ")
+        if op=="ENCODER_MANIFEST":return "OK "+json.dumps({**self.tok.manifest(),"encoder_unit_policy":POLICY},sort_keys=True,separators=(",",":"))
+        if op=="ENCODER_ENC":return "OK "+" ".join(map(str,self.encode_encoder(bytes.fromhex(value))))
         if op=="ENC":return "OK "+" ".join(map(str,self.encode(bytes.fromhex(value))))
         if op=="DEC":
             r=self.decode([int(i) for i in value.split()])
