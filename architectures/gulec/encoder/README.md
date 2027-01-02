@@ -1,6 +1,6 @@
 # Experimental Güleç encoder runtime
 
-This is the standalone native C++/CUDA encoder benchmark validated on a single NVIDIA H200 (job 1720915, 2026-12-20). It shares the dedicated Güleç architecture area but is not integrated into the standard `mercan run`, `.mercan` format or pooled embedding ABI. The timed executable runs without Python; Python is used only for converting the original training checkpoints and validating reference fixtures.
+The historical native C++/CUDA encoder benchmark was validated on a single NVIDIA H200 (job 1720915, 2026-12-20). The experimental encoder SDK now shares its CUDA model implementation and adds a dedicated C ABI and data-only .mercan loader. The new SDK still requires real-checkpoint parity verification and is not the legacy pooled text embedding ABI. Python is used for export and validation, not neural inference.
 
 ## Model and backend
 
@@ -38,3 +38,37 @@ The exported TorchScript files are trusted local weight/fixture containers. Neve
 
 Batch 1 average group-median latency: 3.16 ms BPE vs 3.14 ms Güleç; with host/device transfers, 3.21 ms vs 3.26 ms. No meaningful single-request speed victory. On the same 256 documents, BPE uses 141,000 positions and Güleç 98,719 (-30.0%). See [machine-readable results](benchmark_h200_20261220.json). These results establish speed and implementation parity within each model, not equal downstream model quality, raw-text end-to-end latency, or support for production devices.
 
+
+## Experimental encoder SDK (pretokenized CUDA profile)
+
+The supported profile is the historical signed, ordered, T-free 512-wide
+encoder. It uses its own table layout: 32,001 lexical rows and 338 morph
+rows (row 0 is morph padding; wire morph IDs 0..336 are mapped to 1..337).
+No projection or task-specific embedding head is silently synthesized.
+
+```sh
+bash build.sh build
+python3 export_mercan.py /trusted/native_weights.pt /aligned/manifest.json build/encoder.mercan
+python3 test_runtime.py build/libmercan_gulec_encoder.so build/encoder.mercan /trusted/fixtures-dir --all
+```
+
+The exporter validates the pinned V4 tokenizer identities, shapes and dtypes,
+records source hashes and writes non-executable GGUF v3 tensors. Do not load
+untrusted TorchScript packs in the exporter or tests. A .mercan artifact is
+loaded directly by the new C ABI without TorchScript execution or a Python loop.
+
+See [mercan_gulec_encoder.h](mercan_gulec_encoder.h) for load, embed and free.
+The model owns GPU weights; document offsets delimit separate attention
+sequences. The API returns a mean-pooled L2-normalized 512-dimensional vector
+per document. It accepts the exact tokenizer's precomputed root/morph IDs,
+preserves word positions while deduplicating CST computation, and rejects
+malformed inputs, unsupported model profiles and unavailable CUDA devices.
+The conservative runtime limits are 4096 positions/document and 131072
+positions/batch; neither is a claim about the training context.
+
+This is a separate experimental shared library, not yet installed by default
+Mercan builds. It does not accept raw strings, substitute the decoder's native
+0.17 preview analyzer, support CPU/Metal, or automatically load arbitrary
+later FMRD/embedding fine-tuned checkpoints. Those need separately verified
+tensor/pooling/codec contracts. The historical speed numbers above are from
+the original benchmark, not measurements of this API.
