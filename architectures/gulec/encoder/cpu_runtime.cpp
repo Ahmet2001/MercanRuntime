@@ -3,7 +3,9 @@
 #include "mercan_gulec_encoder.h"
 #include "../core/fp32_container.hpp"
 #include "../core/cst.hpp"
+extern "C" {
 #include <cblas.h>
+}
 #include <cmath>
 #include <memory>
 #include <mutex>
