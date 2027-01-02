@@ -14,6 +14,6 @@ else
     LIBS=(-lblas)
     FLAGS=()
 fi
-"${CXX:-c++}" -O3 -std=c++17 -ffp-contract=off -fPIC -shared "${FLAGS[@]}" \
+"${CXX:-c++}" -O3 -std=c++17 -ffp-contract=off -fPIC -shared -Wl,--no-undefined "${FLAGS[@]}" \
     "$HERE/cpu_runtime.cpp" "${LIBS[@]}" -o "$OUT/libmercan_gulec_encoder_cpu.so"
 echo "BUILT $OUT/libmercan_gulec_encoder_cpu.so"
