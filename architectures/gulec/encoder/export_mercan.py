@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export a trusted historical T-free encoder weight pack to a data-only GGUF v3 .mercan."""
+"""Convert a signed T-free encoder safetensors release or trusted historical pack to .mercan."""
 import argparse
 import hashlib
 import json
@@ -45,14 +45,31 @@ def align(n):
 
 def export(pack, manifest, output):
     raw = manifest.read_bytes()
-    tok = json.loads(raw)["tokenizer"]
+    obj = json.loads(raw)
+    tok = obj.get("tokenizer", obj)
     expected = {"schema":"gulec_mixed_root_control_v4", "lexical_vocab":32000,
                 "morph_vocab":337, "zemberek":"0.21.0",
                 "surface_vocab_sha256":SURFACE, "morph_contract_sha256":MORPH}
     if any(tok.get(k)!=v for k,v in expected.items()):
         raise ValueError("Tokenization manifest does not match the pinned encoder profile")
     # Only run this on a trusted local research pack. Output contains no executable code.
-    state = dict(torch.jit.load(str(pack), map_location="cpu").named_buffers())
+    if pack.suffix == ".safetensors":
+        from safetensors.torch import load_file
+        config=json.loads(pack.with_name("config.json").read_text())
+        required={"model_type":"gulec_encoder_v4","profile":"signed_tfree_v4","hidden_size":D,
+                  "num_hidden_layers":L,"num_attention_heads":H,"intermediate_size":FF,
+                  "lexical_vocab_size":32000,"morph_vocab_size":337,"max_slots":64,
+                  "rope_theta":10000.0}
+        if any(config.get(k)!=v for k,v in required.items()):
+            raise ValueError("Unsupported encoder configuration")
+        if tok.get("encoder_unit_policy")!="v4_unique_space_pair_split_v1":
+            raise ValueError("Missing encoder unit normalization policy")
+        raw_state=load_file(str(pack),device="cpu")
+        state={k.replace(".","_"):v for k,v in raw_state.items()}
+        if len(raw_state)!=len(state) or set(state)!=set(SHAPES):
+            raise ValueError("Unexpected release tensor keys")
+    else:
+        state = dict(torch.jit.load(str(pack), map_location="cpu").named_buffers())
     tensors=[]
     for name, shape in SHAPES.items():
         t=state[name].detach().cpu().contiguous()
@@ -106,7 +123,7 @@ def export(pack, manifest, output):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("trusted_pack",type=Path)
+    p.add_argument("trusted_pack",type=Path,help="model.safetensors (preferred) or trusted historical TorchScript pack")
     p.add_argument("tokenizer_manifest",type=Path)
     p.add_argument("output",type=Path)
     args=p.parse_args()
