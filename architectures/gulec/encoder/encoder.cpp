@@ -10,9 +10,9 @@ static Input input(const Map& pack,int i,bool n) {
 }
 static double rel(const Tensor& a,const Tensor& b){return (a-b).norm().item<double>()/std::max(1e-12,b.norm().item<double>());}
 static double timeit(const Net& net,const Input& src,bool transfer){
-    sync();auto start=Clock::now();
+    gpu_sync();auto start=Clock::now();
     auto y=transfer?net.run(src.device()).cpu():net.run(src);
-    sync();return std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    gpu_sync();return std::chrono::duration<double,std::milli>(Clock::now()-start).count();
 }
 static double pct(std::vector<double> a,double p){std::sort(a.begin(),a.end());return a[std::min(a.size()-1,size_t(std::ceil(p*a.size())-1))];}
 int main(int argc,char**argv){
@@ -37,7 +37,7 @@ int main(int argc,char**argv){
             TORCH_CHECK(at::isfinite(y).all().item<bool>()&&at::isfinite(check).all().item<bool>()&&pe[j]<.015&&he[j]<.025,"Encoder parity gate failed");
             for(int k=0;k<4;k++)models[j]->run(gpu[j]);
         }
-        sync();
+        gpu_sync();
         std::vector<double> r[2],t[2];
         for(int k=0;k<20;k++)for(int s=0;s<2;s++){
             int j=(s+k)%2;
