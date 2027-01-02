@@ -3,6 +3,7 @@
 // factorization. No Torch, CUDA, JVM, dynamic plugins or model-executable code.
 #include "mercan.h"
 #include "core/cst.hpp"
+#include "core/fp32_container.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -44,112 +45,15 @@ constexpr size_t MAXCTX=CFG.max_context,SLOTS=CFG.max_slots;
 using F=std::vector<float>;
 thread_local std::string err;
 void require(bool b,const char *m){if(!b)throw std::runtime_error(m);}
-struct Mapping {
-    const unsigned char *p=nullptr; size_t n=0;
-    explicit Mapping(const char *path){
-        require(path&&*path,"missing model path");
-        uint32_t endian=1;
-        require(*reinterpret_cast<unsigned char*>(&endian)==1&&sizeof(float)==4&&std::numeric_limits<float>::is_iec559,"little endian IEEE FP32 required");
-#if defined(_WIN32)
-        const int count=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,nullptr,0);
-        require(count>0,"invalid UTF-8 model path");
-        std::wstring wide(size_t(count),L'\0');
-        require(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,wide.data(),count)==count,"model path conversion failed");
-        HANDLE file=CreateFileW(wide.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("cannot open model (Win32 "+std::to_string(GetLastError())+")");
-        LARGE_INTEGER size{};
-        if(GetFileType(file)!=FILE_TYPE_DISK||!GetFileSizeEx(file,&size)||size.QuadPart<=0||
-           uint64_t(size.QuadPart)>uint64_t(4)*1024*1024*1024||
-           uint64_t(size.QuadPart)>std::numeric_limits<size_t>::max()){
-            CloseHandle(file);throw std::runtime_error("invalid model file size");
-        }
-        n=size_t(size.QuadPart);
-        HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_READONLY,0,0,nullptr);
-        const DWORD map_error=mapping?0:GetLastError();CloseHandle(file);
-        if(!mapping)throw std::runtime_error("CreateFileMappingW failed (Win32 "+std::to_string(map_error)+")");
-        void* view=MapViewOfFile(mapping,FILE_MAP_READ,0,0,0);
-        const DWORD view_error=view?0:GetLastError();CloseHandle(mapping);
-        if(!view)throw std::runtime_error("MapViewOfFile failed (Win32 "+std::to_string(view_error)+")");
-        p=static_cast<const unsigned char*>(view);
-#else
-        int fd=open(path,O_RDONLY);require(fd>=0,"cannot open model");
-        struct stat s{};
-        if(fstat(fd,&s)||!S_ISREG(s.st_mode)||s.st_size<=0||uint64_t(s.st_size)>uint64_t(4)*1024*1024*1024){close(fd);throw std::runtime_error("invalid model file size");}
-        n=size_t(s.st_size);
-        auto a=mmap(nullptr,n,PROT_READ,MAP_PRIVATE,fd,0);close(fd);
-        require(a!=MAP_FAILED,"mmap failed");p=static_cast<const unsigned char*>(a);
-#endif
-    }
-    Mapping(const Mapping&)=delete; Mapping& operator=(const Mapping&)=delete;
-    ~Mapping(){
-#if defined(_WIN32)
-        if(p)UnmapViewOfFile(p);
-#else
-        if(p)munmap(const_cast<unsigned char*>(p),n);
-#endif
-    }
-};
-struct Reader {
-    const Mapping&m;size_t pos=0;
-    const unsigned char *take(size_t n){require(pos<=m.n&&n<=m.n-pos,"truncated GGUF");auto p=m.p+pos;pos+=n;return p;}
-    template<class T>T get(){T t;std::memcpy(&t,take(sizeof(T)),sizeof(T));return t;}
-    std::string str(){auto n=get<uint64_t>();require(n<=8u*1024*1024,"oversized GGUF string");auto p=take(size_t(n));return std::string(reinterpret_cast<const char*>(p),size_t(n));}
-};
-struct Tensor {
-    std::vector<size_t> shape;
-    size_t n=0,off=0; uint32_t type=0;
-    const unsigned char* data=nullptr;
-    const float* f()const{require(type==0,"expected FP32");return reinterpret_cast<const float*>(data);}
-    const int32_t* i()const{require(type==26,"expected I32");return reinterpret_cast<const int32_t*>(data);}
-};
-struct Container {
-    Mapping map;
-    std::map<std::string,Tensor> tensors;
-    std::map<std::string,std::string> strings;
-    std::map<std::string,uint64_t> ints;
-    explicit Container(const char *path):map(path){
-        Reader r{map};require(!std::memcmp(r.take(4),"GGUF",4),"bad GGUF magic");
-        require(r.get<uint32_t>()==3,"expected GGUF v3");
-        auto nt=r.get<uint64_t>(), nm=r.get<uint64_t>();
-        require(nt>0&&nt<=4096&&nm>0&&nm<=128,"unsupported GGUF header size");
-        std::map<std::string,bool> seen;
-        for(uint64_t j=0;j<nm;++j){
-            auto k=r.str();require(seen.emplace(k,true).second,"duplicate GGUF metadata");
-            auto ty=r.get<uint32_t>();
-            if(ty==8)strings.emplace(k,r.str());
-            else if(ty==4)ints.emplace(k,r.get<uint32_t>());
-            else if(ty==10)ints.emplace(k,r.get<uint64_t>());
-            else if(ty==9){require(r.get<uint32_t>()==0,"unsupported metadata array");auto n=r.get<uint64_t>();require(n<=8u*1024*1024,"oversized metadata array");r.take(size_t(n));}
-            else throw std::runtime_error("unsupported metadata type for vMTP FP32 profile");
-        }
+struct Container : gulec::Fp32Container {
+    explicit Container(const char* path):gulec::Fp32Container(path,[](gulec::Fp32Container& c){
+        auto& strings=c.strings;auto& ints=c.ints;
         require(strings["mercan.format"]=="mercan"&&ints["mercan.format_version"]==1&&ints["mercan.runtime_abi"]==1,"unsupported Mercan ABI");
         require(strings["general.architecture"]=="gulec-vmtp"&&strings["mercan.model_family"]=="gulec-vmtp","not Gulec vMTP");
         require(strings["gulec-vmtp.profile"]=="experimental.cpu.pretokenized.fp32.v1","unsupported vMTP profile");
         require(strings["mercan.tokenizer.type"]=="gulec_mixed_root_control_v4"&&strings["mercan.tokenizer.surface_vocab_sha256"]=="72412d981dac65a29d1767bc98821fc2bcffc2de53c534e7c719598515bfb600"&&strings["mercan.tokenizer.morph_contract_sha256"]=="46a3d84314a0db66c37b848ea3318f63b7608b31e51b681e9da58726b26cd2a1","unsupported tokenizer identity");
         require(ints["general.alignment"]==32&&ints["gulec-vmtp.embedding_length"]==D&&ints["gulec-vmtp.block_count"]==L&&ints["gulec-vmtp.attention.head_count"]==H&&ints["gulec-vmtp.feed_forward_length"]==FF&&ints["gulec-vmtp.context_length"]==MAXCTX&&ints["gulec-vmtp.lexical_vocab"]==LEX&&ints["gulec-vmtp.morph_vocab"]==MORPH,"unsupported model geometry");
-        for(uint64_t j=0;j<nt;++j){
-            auto k=r.str();auto nd=r.get<uint32_t>();require(nd>=1&&nd<=4,"bad tensor dimensions");
-            Tensor t;t.n=1;
-            for(uint32_t i=0;i<nd;++i){auto d=r.get<uint64_t>();require(d>0&&d<=map.n/4&&t.n<=map.n/4/d,"tensor size overflow");t.n*=size_t(d);t.shape.push_back(size_t(d));}
-            std::reverse(t.shape.begin(),t.shape.end());t.type=r.get<uint32_t>();require(t.type==0||t.type==26,"vMTP expects FP32/I32 tensors");
-            auto off=r.get<uint64_t>();require(off<=map.n&&off%32==0,"bad tensor offset");t.off=size_t(off);
-            require(tensors.emplace(k,std::move(t)).second,"duplicate tensor");
-        }
-        require(r.pos<=std::numeric_limits<size_t>::max()-31,"alignment overflow");
-        size_t start=(r.pos+31)&~size_t(31),end=0;
-        require(start<=map.n,"truncated tensor data");
-        std::vector<Tensor*> ordered;
-        for(auto &x:tensors)ordered.push_back(&x.second);
-        std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->off<b->off;});
-        for(auto t:ordered){
-            require(t->off>=end&&t->off<=map.n-start&&t->n<=(map.n-start-t->off)/4,"overlapping/truncated tensor");
-            t->data=map.p+start+t->off;end=t->off+t->n*4;
-        }
-        require(end==map.n-start,"unexpected trailing tensor data");
-    }
-    const Tensor& get(const std::string&n)const{auto i=tensors.find(n);if(i==tensors.end())throw std::runtime_error("missing tensor "+n);return i->second;}
-    const float* f(const std::string&n,std::initializer_list<size_t>shape)const{auto&t=get(n);if(t.shape!=std::vector<size_t>(shape))throw std::runtime_error("weight shape mismatch: "+n);return t.f();}
-    const int32_t* i(const std::string&n,size_t len)const{auto&t=get(n);if(t.shape!=std::vector<size_t>{len})throw std::runtime_error("index shape mismatch: "+n);return t.i();}
+    }){}
 };
 struct Matrix{const float*p=nullptr;size_t rows=0,cols=0;};
 Matrix mat(const Container& c,const std::string& n,size_t rows=0,size_t cols=0){
