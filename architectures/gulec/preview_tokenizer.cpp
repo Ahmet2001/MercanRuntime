@@ -1,3 +1,4 @@
+#include "core/contracts.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -14,29 +15,44 @@
 #include <vector>
 using IDs=std::vector<int64_t>;
 struct Unit { IDs roots,morphs; };
-static constexpr int64_t LEX=32000, MORPH=337, START=LEX+MORPH, END=START+1;
+static constexpr int64_t LEX=gulec::V4::lexical_vocab, MORPH=gulec::V4::morph_vocab, START=gulec::V4::start, END=gulec::V4::end;
 static void require(bool b,const char* s){if(!b)throw std::runtime_error(s);}
 static std::string hex(const std::string& s){const char* h="0123456789abcdef";std::string o;for(unsigned char c:s){o+=h[c>>4];o+=h[c&15];}return o;}
 static std::string unhex(const std::string& s){require(s.size()%2==0,"invalid hex");std::string o;for(size_t i=0;i<s.size();i+=2){auto d=[](char c)->int{if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;throw std::runtime_error("invalid hex");};o+=char(d(s[i])*16+d(s[i+1]));}return o;}
 static IDs parse_ids(const std::string& s){std::istringstream is(s);IDs a;int64_t x;while(is>>x)a.push_back(x);require(is.eof(),"bad ids");return a;}
 static std::string join(const IDs& ids){std::string s;for(auto x:ids){if(!s.empty())s+=' ';s+=std::to_string(x);}return s;}
 static std::vector<Unit> parse(const IDs& a){
-    std::vector<Unit> u;size_t i=0;
-    while(i<a.size()){
-        auto t=a[i++];if(t>=3&&t<LEX){u.push_back({{t},{}});continue;}
-        require(t==START,"bad program start");
-        Unit z;while(i<a.size()&&a[i]>=3&&a[i]<LEX)z.roots.push_back(a[i++]);
-        while(i<a.size()&&a[i]>=LEX&&a[i]<START)z.morphs.push_back(a[i++]-LEX);
-        require(!z.roots.empty()&&z.roots.size()+z.morphs.size()<=64&&i<a.size()&&a[i++]==END,"bad program");
-        require(z.roots.size()>1||!z.morphs.empty(),"noncanonical singleton");u.push_back(std::move(z));
-    }return u;
+    std::vector<Unit> units;
+    for(size_t i=0;i<a.size();){
+        size_t n=1;
+        if(a[i]==gulec::V4::start){
+            while(i+n<a.size() && n<gulec::V4::max_frame && a[i+n]!=gulec::V4::end)++n;
+            require(i+n<a.size() && n<gulec::V4::max_frame,"unterminated V4 frame");
+            ++n;
+        }
+        auto z=gulec::parse_frame(a.data()+i,n);
+        units.push_back({IDs(z.roots.begin(),z.roots.begin()+z.root_count),
+                         IDs(z.morphs.begin(),z.morphs.begin()+z.morph_count)});
+        i+=n;
+    }
+    return units;
 }
 static IDs flatten(const Unit& u){
-    require(!u.roots.empty()&&u.roots.size()+u.morphs.size()<=64,"invalid slot count");
-    for(auto x:u.roots)require(x>=3&&x<LEX,"invalid root id");
-    for(auto x:u.morphs)require(x>=0&&x<MORPH,"invalid morph id");
-    if(u.roots.size()==1&&u.morphs.empty())return u.roots;
-    IDs a;a.reserve(u.roots.size()+u.morphs.size()+2);a.push_back(START);a.insert(a.end(),u.roots.begin(),u.roots.end());for(auto x:u.morphs)a.push_back(x+LEX);a.push_back(END);return a;
+    require(!u.roots.empty() && u.roots.size()<=gulec::V4::max_slots &&
+            u.morphs.size()<=gulec::V4::max_slots-u.roots.size(),"invalid slot count");
+    gulec::Unit z;
+    z.root_count=u.roots.size(); z.morph_count=u.morphs.size();
+    for(size_t i=0;i<z.root_count;++i){
+        require(gulec::V4::lexical(u.roots[i]),"invalid root ID");
+        z.roots[i]=static_cast<int32_t>(u.roots[i]);
+    }
+    for(size_t i=0;i<z.morph_count;++i){
+        require(gulec::V4::morph(u.morphs[i]),"invalid morph ID");
+        z.morphs[i]=static_cast<int32_t>(u.morphs[i]);
+    }
+    IDs out(gulec::V4::max_frame);
+    out.resize(gulec::write_frame(z,out.data(),out.size()));
+    return out;
 }
 
 
