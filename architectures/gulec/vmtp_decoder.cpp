@@ -2,6 +2,7 @@
 // Preserves the main branch's signed CST, causal RoPE/KV and local prediction
 // factorization. No Torch, CUDA, JVM, dynamic plugins or model-executable code.
 #include "mercan.h"
+#include "core/cst.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -36,9 +37,10 @@
 #endif
 
 namespace {
-constexpr size_t D=896,L=28,H=14,HD=64,FF=3456,LEX=32000,MORPH=337;
+constexpr auto CFG=gulec::decoder_v4;
+constexpr size_t D=CFG.width,L=CFG.layers,H=CFG.heads,HD=CFG.head_width(),FF=CFG.feed_forward,LEX=CFG.lexical_vocab,MORPH=CFG.morph_vocab;
 constexpr float EPS=std::numeric_limits<float>::epsilon();
-constexpr size_t MAXCTX=4096,SLOTS=64;
+constexpr size_t MAXCTX=CFG.max_context,SLOTS=CFG.max_slots;
 using F=std::vector<float>;
 thread_local std::string err;
 void require(bool b,const char *m){if(!b)throw std::runtime_error(m);}
@@ -253,26 +255,9 @@ struct Model {
         for(size_t i=0;i<u.morph_count;++i)require(u.morphs[i]>=0&&u.morphs[i]<int(MORPH),"invalid morph ID");
     }
     F compose(const mercan_gulec_vmtp_unit&u)const{
-        check(u);F r(D,0.f);
-        float inv=1.f/std::sqrt(float(u.root_count)),sc=0;
-        if(u.root_count==1){
-            auto id=u.roots[0];auto k=map[id];auto p=lex.p+size_t(k)*D;
-            float s=(float(flags[id])-.5f)*float(spaced[k]>=0);
-            for(size_t j=0;j<D;++j)r[j]=p[j]+s*space[j];
-        }else{
-            for(size_t i=0;i<u.root_count;++i){
-                int id=u.roots[i],k=map[id];auto p=lex.p+size_t(k)*D;auto sg=signs+i*D;
-                for(size_t j=0;j<D;++j)r[j]+=p[j]*sg[j];
-                sc+=(float(flags[id])-.5f)*float(spaced[k]>=0)*(1.f+float(i)/16.f)*inv;
-            }
-            for(size_t j=0;j<D;++j)r[j]=r[j]*inv+sc*space[j];
-        }
-        r=rms(r,rn);
-        if(u.morph_count){F m(D,0.f);float s=1.f/std::sqrt(float(u.morph_count));
-            for(size_t i=0;i<u.morph_count;++i){auto p=morph.p+size_t(u.morphs[i])*D;float w=(1.f+float(i)/16.f)*s;for(size_t j=0;j<D;++j)m[j]+=p[j]*w;}
-            add(r,m);r=rms(r,on);
-        }
-        return r;
+        check(u);
+        const gulec::SignedCpuWeights w{D,lex.p,morph.p,space,rn,on,signs,map,flags,spaced};
+        return gulec::compose_signed_cpu(u,w,[](const F& x,const float* n){return rms(x,n);});
     }
 };
 struct Context {
