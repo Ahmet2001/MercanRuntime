@@ -80,6 +80,8 @@ endif()
 
 if(MERCAN_BUILD_SDK_TESTS)
     enable_testing()
+    add_executable(mercan-gulec-core-test tests/gulec_core_test.cpp)
+    add_test(NAME mercan-gulec-core COMMAND mercan-gulec-core-test)
     add_executable(mercan-vmtp-mapping-test tests/gulec_vmtp_mapping_test.cpp)
     target_link_libraries(mercan-vmtp-mapping-test PRIVATE libmercan)
     if(MSVC)
